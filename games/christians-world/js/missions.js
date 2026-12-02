@@ -582,6 +582,22 @@ export class Missions {
     this.givers = MISSIONS.map((def) => ({ def, npc: new NPC(game.scene, game.world, { ...def.giver, wave: true }) }));
   }
   byId(id) { return MISSIONS.find((m) => m.id === id); }
+  // Missions are numbered in the order they are meant to be played (2026-12-02, Roger: "number them 1 through
+  // whatever, give them an order"). Welcome Home is 0 and never shown; the stars on the map go 1 to 25.
+  num(def) { return MISSIONS.indexOf(def); }
+  // The next one to play: the lowest number not yet done that is open to him. Every mission's `needs` points to an
+  // earlier number, so this is almost always simply the first one not done.
+  nextUp() {
+    if (!this.isDone('welcome')) return null;
+    for (let i = 1; i < MISSIONS.length; i++) { const d = MISSIONS[i]; if (!this.isDone(d.id) && this.unlocked(d)) return d; }
+    return null;
+  }
+  // Between missions the arrow, the route and the column of light lead to the next mission's giver.
+  guide() {
+    if (this.active) return null;
+    const d = this.nextUp();
+    return d ? { x: d.giver.x, z: d.giver.z, r: 3.6, giver: d } : null;
+  }
   get total() { return MISSIONS.length; }
   isDone(id) { return this.g.state.done.includes(id); }
   // Givers show up once the tutorial is finished.
@@ -617,7 +633,8 @@ export class Missions {
     if (def.lend) g.gear.lend(def.lend);
     this.steps = def.steps(this);
     g.sound.go();
-    g.ui.toast(def.title);
+    const n = this.num(def);
+    g.ui.toast(n > 0 ? `Mission ${n}: ${def.title}` : def.title);
     this.next();
   }
   // A shift: the same giver's vehicle, one job after another until Christian walks away.
@@ -695,7 +712,7 @@ export class Missions {
     if (!this.active) return null;
     const s = this.steps[this.idx], g = this.g, pv = g.player.vehicle;
     if (!s) return null;
-    if (s.type === 'enter' || (s.veh && (!pv || pv.id !== s.veh))) { const v = g.vehicles.get(s.veh); return v ? { x: v.pos.x, z: v.pos.z, y: v.pos.y, r: 3, veh: true } : null; }
+    if (s.type === 'enter' || (s.veh && (!pv || pv.id !== s.veh))) { const v = g.vehicles.get(s.veh); return v ? { x: v.pos.x, z: v.pos.z, y: v.pos.y, r: 3, veh: true, v } : null; }
     if (s.type === 'goto') return { x: s.x, z: s.z, r: s.r, race: s.race, y: s.y, ring: s.ring, roof: s.roof };
     if (s.type === 'do' && s.where) return s.where();
     if (s.type === 'collect') {
@@ -714,7 +731,7 @@ export class Missions {
     const touch = document.body.classList.contains('touch'), hop = touch ? 'Hop out first (tap Use)' : 'Hop out first (E)';
     let text = s.text, hint = (touch && s.touchHint) || s.hint || '';
     if (s.veh && s.type !== 'enter' && (!pv || pv.id !== s.veh)) { text = `Get back in the ${g.vehicles.get(s.veh).spec.name}`; hint = ''; }
-    else if ((s.type === 'goto' || s.type === 'collect' || s.type === 'do') && s.mode === 'foot' && pv) hint = hop;
+    else if ((s.type === 'goto' || s.type === 'collect' || s.type === 'do') && s.mode === 'foot' && pv) { const t = this.target(); hint = !t || Math.hypot(t.x - pv.pos.x, t.z - pv.pos.z) < 30 ? hop : 'Drive there, then hop out'; }
     else if (s.stop && pv && Math.hypot(pv.pos.x - s.x, pv.pos.z - s.z) < s.r) hint = pv.spec.style === 'heli' ? 'Land here' : pv.spec.wr ? 'Stop the car here' : 'Stop here';
     let meta = '';
     if (s.type === 'collect') meta = `${s.items.length - s.left} / ${s.items.length}`;

@@ -16,7 +16,7 @@ export const KINDS = {
   brute: { name: 'Big Clanker', r: 1.1, h: 2.75, hp: 10, speed: 2.7, coins: 4, max: 8, see: 28 },
   drone: { name: 'Buzz Drone', r: 0.7, h: 0.6, hp: 1.5, speed: 6.5, coins: 1, max: 20, see: 30, fly: 4.2 },
   // Octoclank is drawn by octo.js (eight walking legs); its entry in BUILD is only the hidden core.
-  octo: { name: 'Octoclank', r: 2.0, h: 4.4, hp: 240, speed: 3.3, coins: 10, max: 1, see: 400, boss: true },
+  octo: { name: 'Octoclank', r: 2.7, h: 6.0, hp: 240, speed: 3.3, coins: 10, max: 1, see: 400, boss: true },   // drawn 1.4x bigger since 2026-12-02 (octo.js), so its body is this much bigger to hit
   mega: { name: 'Mega Clanker', r: 2.7, h: 7.6, hp: 360, speed: 2.5, coins: 14, max: 1, see: 400, boss: true },
 };
 
@@ -105,7 +105,7 @@ export class Bots {
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.mesh = {};
     for (const kind of Object.keys(KINDS)) { const b = new Batch(); BUILD[kind](b); this.mesh[kind] = instanced(scene, b.geometry(), mat, KINDS[kind].max); }
-    this.rig = new OctoRig(scene, game.world); this._dt = 0; this.sayT = 0; this.lastLine = '';
+    this.rig = new OctoRig(scene, game.world); this.rig.fx = game.fx; this.rig.sky = game.sky; this._dt = 0; this.sayT = 0; this.lastLine = '';
     this.rig.onStep = (i) => { const f = game.focus(), o = this.list.find((b) => b.kind === 'octo' && !b.dead); if (o && Math.hypot(o.x - f.x, o.z - f.z) < 80) game.sound.octoStep(i); };
     this.shell = instanced(scene, GEO.sph, new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.38, depthWrite: false }), 40, false);
     this.shell.renderOrder = 3;

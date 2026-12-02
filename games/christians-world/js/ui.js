@@ -18,6 +18,14 @@ function star(g, x, y, r, fill, stroke = '#1d232b') {
   for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + (k * Math.PI) / 5, rr = k % 2 ? r * 0.45 : r; g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); }
   g.closePath(); g.fillStyle = fill; g.fill(); g.lineWidth = 2; g.strokeStyle = stroke; g.stroke();
 }
+// A mission's star with its number in it. The next one to play is bigger, with a red rim and a red number.
+function numStar(g, x, y, r, m) {
+  if (m.next) { g.beginPath(); g.arc(x, y, r * 1.25, 0, 6.283); g.fillStyle = 'rgba(226,59,46,0.28)'; g.fill(); }
+  star(g, x, y, r, m.done ? '#8fd3a0' : m.locked ? '#c9c9c9' : '#ffd21f', m.next ? '#e23b2e' : '#1d232b');
+  if (!m.n) return;
+  g.save(); g.font = `${Math.round(r * (m.n > 9 ? 0.78 : 0.9))}px Bungee, Impact, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = Math.max(2, r * 0.22); g.strokeStyle = '#ffffff'; g.strokeText(String(m.n), x, y + r * 0.12); g.fillStyle = m.next ? '#e23b2e' : '#1d232b'; g.fillText(String(m.n), x, y + r * 0.12); g.restore();
+}
 // A parked boat or helicopter on the map.
 function ride(g, x, y, kind, r = 9) {
   dot(g, x, y, r, kind === 'heli' ? '#8e44ad' : '#1fb7c9');
@@ -284,7 +292,7 @@ export class UI {
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
     const edge = (x, z, pad = 18) => { let [a, b] = w2s(x, z); const dx = a - R, dy = b - R, d = Math.hypot(dx, dy), lim = R - pad; const out = d > lim; if (out) { a = R + (dx / d) * lim; b = R + (dy / d) * lim; } return [a, b, out]; };
-    for (const m of s.givers) { const [a, b, out] = edge(m.x, m.z); if (out && m.done) continue; star(g, a, b, out ? 11 : 14, m.done ? '#8fd3a0' : m.locked ? '#c9c9c9' : '#ffd21f'); }
+    for (const m of s.givers) { const [a, b, out] = edge(m.x, m.z); if (out && !m.next) continue; numStar(g, a, b, m.next ? 21 : 16, m); }
     for (const v of s.rides) { const [a, b, out] = edge(v.x, v.z); if (!out) ride(g, a, b, v.kind, 12); }
     for (const it of s.items) { const [a, b, out] = edge(it.x, it.z); if (!out) dot(g, a, b, 7, '#e23b2e'); }
     for (const q of s.bots) { const [a, b, out] = edge(q.x, q.z); if (!out) dot(g, a, b, q.big ? 10 : 5.5, '#8e44ad'); }
@@ -319,7 +327,8 @@ export class UI {
     const at = (x, z, draw) => { const [a, b] = P(x, z); g.save(); g.translate(a, b); g.scale(u, u); draw(); g.restore(); };
     g.font = '700 13px "Atkinson Hyperlegible", Verdana, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const [name, x, z] of PLACES) at(x, z, () => { g.lineWidth = 4; g.strokeStyle = 'rgba(255,255,255,.92)'; g.strokeText(name, 0, 0); g.fillStyle = '#1d232b'; g.fillText(name, 0, 0); });
-    for (const m of s.givers) at(m.x, m.z, () => star(g, 0, 0, 11, m.done ? '#8fd3a0' : m.locked ? '#c9c9c9' : '#ffd21f'));
+    for (const m of s.givers) if (!m.next) at(m.x, m.z, () => numStar(g, 0, 0, 13, m));
+    for (const m of s.givers) if (m.next) at(m.x, m.z, () => numStar(g, 0, 0, 18, m));   // drawn last, on top
     for (const v of s.rides) at(v.x, v.z, () => ride(g, 0, 0, v.kind, 9));
     for (const it of s.items) at(it.x, it.z, () => dot(g, 0, 0, 5, '#e23b2e'));
     for (const q of s.bots) at(q.x, q.z, () => dot(g, 0, 0, q.big ? 7 : 4, '#8e44ad'));

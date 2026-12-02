@@ -19,6 +19,7 @@ import { Bots, Fire } from './bots.js';
 import { clamp, damp, angDiff, rng, segDist, smoothstep } from './util.js';
 
 const SAVE_KEY = 'christians-world-v1', SETTINGS_KEY = 'christians-world-settings';
+const TRIP = 120, NEAR_CAR = 45;   // further than TRIP metres on foot: take a car (one within NEAR_CAR, or his own brought to him)
 const P = POI;
 // Hidden gold stars: [x, z] or [x, z, height] for the one you have to jump for.
 const GREY = [0.8, 0.8, 0.8], DIRT = [0.76, 0.67, 0.5], SAND = [0.95, 0.89, 0.7], SNOW = [1, 1, 1];
@@ -103,13 +104,26 @@ class Game {
   }
 
   // ---- markers, pickups, effects -------------------------------------------------
+  // A round badge with a mission's number. kind: 'next' (red, the one to play now), 'open', 'done' (green) or 'locked' (grey).
+  badge(n, kind) {
+    const key = n + kind; if (this.badgeMats[key]) return this.badgeMats[key];
+    const cv = document.createElement('canvas'); cv.width = cv.height = 128; const g = cv.getContext('2d');
+    const fill = { next: '#e23b2e', open: '#ffffff', done: '#8fd3a0', locked: '#c9c9c9' }[kind], ink = kind === 'next' ? '#ffffff' : '#1d232b';
+    g.beginPath(); g.arc(64, 64, 56, 0, 6.283); g.fillStyle = fill; g.fill(); g.lineWidth = 10; g.strokeStyle = kind === 'next' ? '#ffffff' : '#1d232b'; g.stroke();
+    g.font = `${n > 9 ? 62 : 74}px Bungee, Impact, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = ink; g.fillText(String(n), 64, 70);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    return (this.badgeMats[key] = new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false }));
+  }
   buildMarkers() {
     this.starGeo = starGeometry();
     this.starMat = new THREE.MeshLambertMaterial({ color: 0xffd21f, emissive: 0x7a5a00 });
     this.doneMat = new THREE.MeshLambertMaterial({ color: 0x8fd3a0, emissive: 0x1f5a33 });
     this.lockMat = new THREE.MeshLambertMaterial({ color: 0xc9c9c9 });
+    this.badgeMats = {};
     for (const g of this.missions.givers) {
       const m = new THREE.Mesh(this.starGeo, this.starMat); m.scale.setScalar(0.75);
+      // the mission's number floats above its star (see badge())
+      const n = this.missions.num(g.def); g.badge = new THREE.Sprite(this.badge(n, 'open')); g.badge.position.y = 2.3; g.badge.scale.setScalar(2.2); g.badge.renderOrder = 8; m.add(g.badge);
       const y = this.world.groundAt(g.def.giver.x, g.def.giver.z) + this.world.curbAt(g.def.giver.x, g.def.giver.z);
       m.position.set(g.def.giver.x, y + 3.3, g.def.giver.z); this.scene.add(m); g.marker = m; g.baseY = y + 3.3;
     }
@@ -320,8 +334,15 @@ class Game {
     if (!v || !this.vehicles.has(v.id)) return this.ui.toast('Drive a car first, then you can call it');
     if (this.time < (this.callT || 0)) return this.ui.toast('Your car is on its way…');
     if (p.pos.y - w.groundAt(p.pos.x, p.pos.z) > 3) return this.ui.toast('It cannot reach you up here');
-    // the nearest stretch of road, or failing that the open ground beside you
-    let best = null, bd = 70;
+    if (!this.parkBeside(v)) return this.ui.toast('There is no room for it here');
+    this.callT = this.time + 8;
+    this.ui.toast(`Your ${v.spec.name} is here`);
+  }
+  // Park a car beside Christian: on the nearest stretch of road on his side, or failing that the open ground next to him.
+  // road: how far off a road may be and still be used (a car brought for a long trip has to be right next to him).
+  parkBeside(v, road = 70) {
+    const p = this.player, w = this.world;
+    let best = null, bd = road;
     for (const e of w.edges) { const d = segDist(p.pos.x, p.pos.z, e.a.x, e.a.z, e.b.x, e.b.z); if (d < bd) { bd = d; best = e; } }
     let x, z, h;
     if (best) {
@@ -331,11 +352,38 @@ class Game {
       x = cx - dz * 3.3; z = cz + dx * 3.3; h = Math.atan2(dx, dz);
     } else {
       for (let a = 0; a < 6.3 && x === undefined; a += 0.8) { const tx = p.pos.x + Math.cos(a) * 5, tz = p.pos.z + Math.sin(a) * 5; if (w.groundAt(tx, tz) > WATER_Y + 0.6 && !w.solidAt(tx, tz, 2.4, w.groundAt(tx, tz) + 0.5)) { x = tx; z = tz; h = p.heading; } }
-      if (x === undefined) return this.ui.toast('There is no room for it here');
+      if (x === undefined) return false;
     }
-    v.place(x, z, h); this.callT = this.time + 8; this.sound.horn(true); setTimeout(() => this.sound.horn(false), 260);
+    v.place(x, z, h); this.sound.horn(true); setTimeout(() => this.sound.horn(false), 260);
     this.fx.burst(x, v.pos.y + 0.4, z, 14, 4, 0.8, 0.8, 2.6, 0.9, 0.9, 0.9, 0.35, 0, 0.3);
-    this.ui.toast(`Your ${v.spec.name} is here`);
+    return true;
+  }
+
+  // Walking across the island is slow and boring (Roger, 2026-12-02). When where he has to go is more than TRIP
+  // metres off and he is on foot, the arrow first leads to a car right beside him: one parked close by, or his
+  // own car (the last one he drove, or the family car) brought to him. Returns that car as a target, or null.
+  tripCar(goal) {
+    const p = this.player, f = this.focus(), w = this.world;
+    const keep = () => { this.trip = null; return null; };
+    if (!goal || p.vehicle || goal.ring || goal.roof || this.missions.frozen || this.cine) return keep();
+    if (Math.hypot(goal.x - f.x, goal.z - f.z) < TRIP) return keep();
+    if (p.pos.y - w.groundAt(p.pos.x, p.pos.z) > 3) return keep();   // up on a roof: a car is no use
+    const free = (v) => v && this.vehicles.has(v.id) && v.spec.wr && !v.locked && !v.ai && !v.driver && Math.abs(v.speed) < 1.5 && v.pos.y - w.groundAt(v.pos.x, v.pos.z) < 2;
+    const off = (v) => Math.hypot(v.pos.x - p.pos.x, v.pos.z - p.pos.z);
+    // the mission wants its own vehicle and it is far off: a car comes to him; a boat or the helicopter, he drives to
+    if (goal.veh && goal.v) {
+      if (goal.v.spec.wr) { if (free(goal.v) && this.time > (this.tripT || 0)) { this.tripT = this.time + 12; if (this.parkBeside(goal.v, 14)) this.ui.toast(`The ${goal.v.spec.name} came to you. Hop in!`, 3); } return keep(); }
+    } else if (goal.veh) return keep();
+    else if (w.groundAt(goal.x, goal.z) < WATER_Y + 0.3) return keep();   // out on the water: a car is no use
+    let car = free(this.trip) && off(this.trip) < 90 ? this.trip : null;
+    if (!car) { let bd = NEAR_CAR; for (const v of this.vlist) if (free(v) && off(v) < bd) { bd = off(v); car = v; } }
+    if (!car && this.time > (this.tripT || 0)) {
+      this.tripT = this.time + 12;
+      const own = free(this.lastCar) ? this.lastCar : free(this.vehicles.get('home')) ? this.vehicles.get('home') : null;
+      if (own && this.parkBeside(own, 14)) { car = own; this.ui.toast(`That is a long way to walk. Your ${own.spec.name} is right here: hop in!`, 3.2); }
+    }
+    this.trip = car;
+    return car ? { x: car.pos.x, z: car.pos.z, y: car.pos.y, r: 3, veh: true, car } : null;
   }
   spawnRocket() { if (!this.vehicles.has('rocket')) this.addVehicle('rocket', 'rocket', { x: P.townHall.x + 16, z: P.townHall.z + 44, h: Math.PI / 2 }); }
 
@@ -448,6 +496,18 @@ class Game {
 
   // ---- helpers -------------------------------------------------------------------
   focus() { const v = this.player.vehicle; return v ? v.pos : this.player.pos; }
+  // The box at the top left: the mission step, or between missions the next mission by number. A car to take comes first.
+  objectiveNow() {
+    const ms = this.missions, pv = this.player.vehicle, ride = this.target && this.target.car;
+    let o = ms.objective();
+    if (!o) {
+      const d = ms.nextUp(); if (!d) return null;
+      const near = Math.hypot(d.giver.x - this.focus().x, d.giver.z - this.focus().z) < 16;
+      o = { title: `Next up: mission ${ms.num(d)}`, text: `${d.title}: talk to ${d.giver.name}`, hint: pv && near ? (pv.spec.wr ? 'Stop here and hop out to talk' : 'Hop out to talk') : 'Follow the arrow to the gold star', meta: '', timer: null };
+    }
+    if (ride) o = { ...o, text: `Hop in the ${ride.spec.name}`, hint: `It is too far to walk. Then: ${o.text}` };
+    return o;
+  }
   freeText() {
     if (this.state.done.length >= MISSIONS.length) return 'Every mission is done. The island is yours!';
     return 'Find a gold star on the map to start a mission';
@@ -539,7 +599,8 @@ class Game {
   mapState() {
     const f = this.focus(), p = this.player, v = p.vehicle, ms = this.missions;
     const givers = [];
-    if (!ms.active) for (const g of ms.givers) if (ms.open(g.def)) givers.push({ x: g.def.giver.x, z: g.def.giver.z, done: ms.isDone(g.def.id), locked: !ms.unlocked(g.def) });
+    const next = ms.nextUp();
+    if (!ms.active) for (const g of ms.givers) if (ms.open(g.def)) givers.push({ x: g.def.giver.x, z: g.def.giver.z, done: ms.isDone(g.def.id), locked: !ms.unlocked(g.def), n: ms.num(g.def), next: g.def === next });
     return {
       x: f.x, z: f.z, heading: v ? v.heading : p.heading, yaw: this.cam.yaw, zoom: v ? clamp(0.95 - Math.abs(v.speed) * 0.012, 0.5, 0.95) : 1.05,
       route: this.route, target: this.target, givers, items: ms.items.filter((i) => !i.got), bots: this.bots.list.filter((b) => !b.dead).map((b) => ({ x: b.x, z: b.z, big: !!b.k.boss })),
@@ -691,16 +752,24 @@ class Game {
       if (m.userData.puppy) { const t = this.time * 6 + m.position.x; m.position.y = m.userData.baseY + Math.max(0, Math.sin(t)) * 0.22; m.userData.tail.rotation.z = Math.sin(t * 2.2) * 0.7; m.rotation.y += angDiff(Math.atan2(f.x - m.position.x, f.z - m.position.z), m.rotation.y) * Math.min(1, dt * 4); }
     }
     if (ms.active && ms.active.id === 'puppies' && (this.barkT -= dt) <= 0) { this.barkT = 2.2 + Math.random() * 2; const t = ms.target(); if (t && t.item && Math.hypot(t.x - f.x, t.z - f.z) < 32) snd.bark(); }
+    const next = ms.nextUp();
     for (const g of ms.givers) {
       const open = ms.open(g.def) && !ms.active; g.marker.visible = open;
-      if (open) { g.marker.rotation.y += dt * 1.8; g.marker.position.y = g.baseY + Math.sin(this.time * 2.4) * 0.18; g.marker.material = ms.isDone(g.def.id) ? this.doneMat : ms.unlocked(g.def) ? this.starMat : this.lockMat; }
+      if (open) {
+        const done = ms.isDone(g.def.id), up = g.def === next, kind = up ? 'next' : done ? 'done' : ms.unlocked(g.def) ? 'open' : 'locked';
+        g.marker.rotation.y += dt * (up ? 2.6 : 1.8); g.marker.position.y = g.baseY + Math.sin(this.time * 2.4) * (up ? 0.35 : 0.18) + (up ? 0.6 : 0);
+        g.marker.scale.setScalar(up ? 1.2 + Math.sin(this.time * 4) * 0.06 : 0.75);
+        g.marker.material = done ? this.doneMat : kind === 'locked' ? this.lockMat : this.starMat;
+        if (g.badgeKind !== kind) { g.badgeKind = kind; g.badge.material = this.badge(ms.num(g.def), kind); }
+      }
     }
     for (const n of ms.temps) n.update(dt, f.x, f.z);
     if (this.fireworksT > 0) { this.fireworksT -= dt; if (Math.random() < dt * 3.2) { this.burst(P.townHall.x + (Math.random() - 0.5) * 70, 24 + Math.random() * 22, P.townHall.z + 20 + (Math.random() - 0.5) * 60, 110, 13); if (Math.random() < 0.5) snd.thud(3); } }
     this.updateBall(dt);
 
-    // objective, route line, beacon
-    const t = this.target = ms.target();
+    // objective, route line, beacon. Between missions the next mission is the goal; if it is far and he is on foot, a car comes first.
+    const goal = ms.active ? ms.target() : ms.guide(), ride = this.tripCar(goal);
+    const t = this.target = ride || goal; this.goal = goal;
     if ((this.routeT -= dt) <= 0 || this.routeDirty) {
       this.routeT = 1.2; this.routeDirty = false;
       const far = t && Math.hypot(t.x - f.x, t.z - f.z) > 45;
@@ -730,7 +799,7 @@ class Game {
     } else { snd.engine(false, 0, 0); snd.horn(false); }
 
     // HUD
-    ui.objective(ms.objective());
+    ui.objective(this.objectiveNow());
     ui.stats(this.state.money, this.state.stars.length, this.starCount, this.state.done.length, MISSIONS.length);
     ui.speed(pv ? Math.round(Math.abs(pv.speed) * 2.237) : null, pv ? (pv.spec.style === 'heli' ? `${pv.spec.name} \u00b7 ${Math.round((pv.alt * 3.281) / 10) * 10} ft up` : pv.spec.name) : '', pv ? (pv.spec.style === 'heli' ? 'heli' : pv.spec.wr ? 'car' : 'boat') : null);
     const chip = this.gear.chip(!pv), hands = pv ? 0 : this.gear.hands.length;

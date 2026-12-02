@@ -10,7 +10,20 @@
 - Saves (`localStorage` key `christians-world-v1`) from older versions must keep loading.
 - No copied characters, logos or named items from films, comics or other games. Christian's ideas get original designs and names.
 
-## 3. Current State (2026-11-26)
+## 3. Current State (2026-12-02)
+- Octoclank (mission 24) rebuilt to look good (`js/octo.js`): smooth riveted head in reflective painted metal (shares the relics'
+  env map via `KIT` from relics.js), lobster-tail armour with a spinning turbine, porthole eyes (lamp, slit pupil, glass dome,
+  glow sprite; colour = mood, brows tilt when angry), furnace grille that brightens as it overheats, steam from the stacks,
+  sparks when overheated, armoured legs with brass collars and three-clawed feet, splashes in the shallows, sand puffs on land.
+  Drawn 1.4x bigger (`S`); bots.js `octo` r 2.0→2.7, h 4.4→6.0 to match. Reflections dim at night (rig.sky).
+- Missions are NUMBERED 1–24 in MISSIONS order (welcome = 0, never shown): a number badge floats over every giver's star,
+  the next one (`Missions.nextUp()`) is a bigger red-rimmed star; the minimap and big map draw the numbers. Between missions
+  the arrow, route and light column lead to the next mission (`Missions.guide()`); the objective box says "Next up: mission N".
+- Too far to walk (> `TRIP` 120 m, on foot): `Game.tripCar()` points to a free car within `NEAR_CAR` 45 m, or parks his own
+  car (last driven, else the family car "Little Red") right beside him (`parkBeside(v, 14)`); "Hop in the …" leads the objective.
+  A far mission vehicle that is a car is brought to him; a far boat or helicopter (8 Rooftop Rescue: the helicopter is 595 m
+  from Vet Vera) gets a car to drive there. In a car, "Hop out first" only shows within 30 m of the goal.
+- Tested in headless Chrome: 11 order/guidance checks, every mission started in turn, old saves load. No console errors.
 - Evolving added (`js/evolve.js`): 12 armour forms, levels from points, wins = robots stopped. Robot coins and hit power multiply per form. Tested end to end in headless Chrome.
 - Pushed to GitHub main; christiansworld.app serves it.
 - Legendary gear added: 8 high-detail items in `js/relics.js`, bought with mission money in the Toolbox.
@@ -19,6 +32,9 @@
 - Repo is still PUBLIC. Roger wants it private (GitHub Pages on a private repo needs a paid plan; Vercel does not).
 
 ## 4. Architecture & Design Decisions
+- Mission number = `Missions.num(def)` = index in MISSIONS. Do not reorder MISSIONS casually: the numbers on the map follow it,
+  and every `needs` points to an earlier number. The HUD's "Missions x/25" counts Welcome Home; the stars go 1–24.
+- `Game.target` may be a car (`target.car`) standing in for the real goal (`Game.goal`). `objectiveNow()` builds the box text.
 - `gear.js` owns every tool. `GEAR` = mission tools + blasters + `...RELICS`. Items with `relic: true` are bought (`Toolbox.buy`), never won.
 - `relics.js` has no dependency on `gear.js` (avoids an import cycle). It exports `RELICS`, `buildRelic(id)`, `Vault`.
 - Relic models: grip at the origin, business end along +Y, `userData.tick(t, hot)` animates. Mounted on the right arm at (0,-0.7,0.02) with `rotation.x = hold.r`.
@@ -35,12 +51,16 @@
 - Held swords clip through scenery. Accepted.
 
 ## 6. Debug History
+- Roger, 2026-12-02: "number them 1 through whatever … walk halfway across the city and not drive is ridiculous … have a vehicle
+  right there and be directed to grab it." → numbered stars, next-mission guidance, tripCar (see Current State).
 - Music (Roger, 2026-11-26, asked three times): must be HOUSE, never peaceful. Now: four-on-the-floor kick, a sub bass throbbing at 8 / 10 / 12 beats a second (first / middle / last third of the missions), layers and loudness added with every mission finished (`Radio.level` 1–21 from `state.done.length`), a crescendo (`Radio.crescendo`) on each mission complete, and it plays the whole time, on foot too. `rush` still adds an alarm. Do not bring back a slow or sparse station.
 - Flying hoops and goal rings vanished behind the helicopter's windscreen and behind hills → hoop and a second goal ring are drawn with `depthTest: false`, `renderOrder` 20. The windscreen stays.
 - Bow/trident/glove "did nothing" right after the Time Baton → one shared cooldown → made cooldowns per item.
 - Display-stand models off-centre → `Box3.setFromObject` without `precise` → pass `true`.
 
 ## 7. Proven Patterns
+- Clean pictures: after `g.tick()`, set `g.camera.position` / `lookAt` by hand, then `g.render()` (the follow camera bumps into
+  cars and walls). Hide `#dialog` with CSS; `newGame()` leaves the welcome dialog in the DOM.
 - Local test: serve the repo, Playwright + system Chrome with swiftshader, route `cdnjs.cloudflare.com/**` to a local `three.module.min.js`. `window.__cw` is the game; set `game.manual = true` and call `game.tick(dt)` to step it.
 - New relic = one entry in `RELICS` + one builder in `BUILD` + one sound in `audio.js blast()`.
 
