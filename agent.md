@@ -31,9 +31,25 @@ al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Not
   after a miss, because English before every try is what stopped his daughter listening in the unicorn game.
   Call: no answer -> he says it in English and listens again. The card's "English: when stuck / every time"
   switch says English straight after Spanish everywhere. Roger was told of this choice and can flip the switch.
+- THE SPANISH VOICE (Roger, 11 Dec, after playing: "Can you find a model that pronounces Spanish correctly?").
+  Cause: the game used the browser's own voice; a device with no Spanish voice reads Spanish with an English one.
+  Now `/api/say.js` asks a speech model, language FORCED to Spanish (a lone "once"/"pan" is otherwise English),
+  and `speak()` in spanish.js plays that through one shared <audio>; the browser voice is only the fallback
+  (no voice on the server, slower than 2.5 s for a word / 4.5 s for a line, or the sound will not start).
+  English still uses the browser voice. Words from the game's list go by GET (CDN + browser cache); Octoclank's
+  live lines by POST (they can echo a child, so never in an address). "Again, slower" replays the same sound at
+  0.72 speed, same pitch. Voice order: ELEVENLABS_API_KEY (+ ELEVENLABS_VOICE_ID, else the account's voices are
+  searched for a Mexican/Latin American one) -> Vercel AI Gateway with the deployment's token, models in
+  SAY_GATEWAY_MODELS (default ElevenLabs Flash v2.5, Gemini TTS, Fish free).
+  LIVE NOW: gateway ElevenLabs Flash v2.5, the gateway's example voice (hpp4J3VqNfWAUOO0d1Us), no key, free tier,
+  0.3-0.6 s. Gemini TTS is refused on the free tier. Self-test: /api/say?selftest=1 ; hear one: &play=1.
+  KNOWN LIMIT: that voice is English-native, so the Spanish is correct but can carry an accent. The real fix is
+  a native Mexican voice: Roger adds ELEVENLABS_API_KEY (and ideally ELEVENLABS_VOICE_ID) in Vercel -> Settings
+  -> Environment Variables; Claude does not copy keys. Nobody has LISTENED to it yet: Claude cannot hear.
+  Changing the voice: bump SAY_V in spanish.js so browsers refetch. Cost ceiling is soft (per warm server).
 - Two players (`PLAYERS` in spanish.js): "Christian" and "Player 2" (the younger: three pictures, shorter
   sentences). The sister's name is deliberately not in this public repo.
-- Checks: `node tools/test-octo-call.mjs` (82; the voice and microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
+- Checks: `node tools/test-octo-call.mjs` (113; the voices, the speech models and the microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
   Spanish voice sounds on their devices, whether either child likes it. Next: Spanish inside mission text
   ("listen and do" while driving), then picture stories.
 
