@@ -14,7 +14,7 @@ globalThis.fetch = async (url, opt) => {
   if (!String(url).includes('anthropic.com') && !String(url).includes('ai-gateway.vercel.sh')) return realFetch(url, opt);
   const body = JSON.parse(opt.body); calls.push({ url: String(url), headers: opt.headers, body });
   const r = typeof reply === 'function' ? reply(body) : reply;
-  if (r && r.status) return { ok: false, status: r.status, json: async () => ({}) };
+  if (r && r.status) return { ok: false, status: r.status, json: async () => ({}), text: async () => 'upstream said no' };
   return { ok: true, status: 200, json: async () => ({ content: [{ type: 'text', text: typeof r === 'string' ? r : JSON.stringify(r) }] }) };
 };
 const line = (o = {}) => ({ es: '¡Hola! ¿Te gusta el rojo?', en: 'Hello! Do you like red?', hint_es: 'Sí', hint_en: 'Yes', praise: false, done: false, fact: '', ...o });
@@ -54,6 +54,7 @@ check(T.parseLine('Sure! {"es":"Hola","en":"Hi","done":"yes","praise":1}').done 
 check(T.parseLine('no json here') === null && T.parseLine('{"en":"no spanish"}') === null && T.parseLine('{"es":"<b>hola</b>"}').es === 'b hola /b', 'a reply with no Spanish line is thrown away, and markup is stripped');
 reply = 'I cannot do that.'; r = await post({ history: [] }); check(r.json.fallback === true && !r.json.line, 'an unreadable reply sends the game to its script');
 reply = { status: 529 }; r = await post({ history: [] }); check(r.json.fallback === true && /529/.test(r.json.error), 'an AI that is down sends the game to its script');
+check(r.json.why === undefined, "the AI's own error text is not passed to the game"); r = await run({ method: 'GET', url: '/api/octo-call?selftest=1', headers: {} }); check(r.json.fallback === true && r.json.why === 'upstream said no', 'but the self-test shows it, so a fault can be found');
 // the call ends
 reply = line(); calls = [];
 const hist = (n) => Array.from({ length: n * 2 }, (_, k) => ({ who: k % 2 ? 'kid' : 'octo', text: k % 2 ? 'sí' : '¿Te gusta?' }));

@@ -110,7 +110,7 @@ async function ask(p, d) {
       headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...p.headers },
       body: JSON.stringify({ model: p.model, max_tokens: 300, system: systemPrompt(d), messages: toMessages(d) }),
     });
-    if (!r.ok) return { error: `ai ${r.status}` };
+    if (!r.ok) { let why = ''; try { why = clean(await r.text(), 240); } catch (e) { /* no body */ } return { error: `ai ${r.status}`, why }; }
     const j = await r.json();
     const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
     const line = parseLine(text);
@@ -140,7 +140,7 @@ async function handler(req, res) {
   if (d.octoTurns >= MAX_TURNS) return send(200, { line: { es: '¡Adiós, amigo!', en: 'Goodbye, friend!', hint_es: 'Adiós', hint_en: 'Goodbye', praise: false, done: true, fact: '' } });
 
   const out = await ask(p, d);
-  if (out.error) return send(200, { fallback: true, error: out.error, via: p.name });
+  if (out.error) return send(200, { fallback: true, error: out.error, via: p.name, ...(selftest && out.why ? { why: out.why } : {}) });   // the reason is only shown to the self-test, never to the game
   if (d.octoTurns + 1 >= MAX_TURNS) out.line.done = true;
   return send(200, { line: out.line, via: p.name });
 }
