@@ -25,7 +25,9 @@ const PER_IP = { n: 90, ms: 10 * 60 * 1000 };
 const PER_DAY = 800;          // per warm server: a ceiling on cost if somebody hammers it
 const MAX_GET = 48, MAX_POST = 220;
 const SAMPLE = 'Hola, amigo. El niño tiene un perro rojo y once manzanas.';
-const GATEWAY_MODELS = 'google/gemini-3.8-flash-tts,elevenlabs/eleven-flash-v2.5,fish-audio/s3-pro-free';
+// SEEN LIVE (11 Dec): on this account's free tier ElevenLabs Flash v2.5 answers (0.3 s), Gemini TTS is refused
+// ("Free tier users do not have access"), and Fish's free voice answers but takes 2 s. So ElevenLabs goes first.
+const GATEWAY_MODELS = 'elevenlabs/eleven-flash-v2.5,google/gemini-3.8-flash-tts,fish-audio/s3-pro-free';
 const GATEWAY_URL = 'https://ai-gateway.vercel.sh/v4/ai/speech-model';
 const XI = 'https://api.elevenlabs.io/v1';
 const XI_LAST_RESORT = 'JBFqnCBsd6RMkjVDRZzb';       // the voice ElevenLabs' own API page uses in its example
@@ -108,7 +110,7 @@ async function gateway(p, text, lang) {
   let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
   const b64 = j && (typeof j.audio === 'string' ? j.audio : j.audio && (j.audio.base64 || j.audio.data));
   if (!b64) return { error: 'no sound in the answer', why: short(JSON.stringify(j || {})).slice(0, 200) };
-  return { buf: Buffer.from(b64, 'base64') };
+  return { buf: Buffer.from(b64, 'base64'), warn: Array.isArray(j.warnings) && j.warnings.length ? short(JSON.stringify(j.warnings)) : '' };   // the gateway lists options a model ignored
 }
 
 function kind(buf) {
@@ -165,7 +167,7 @@ async function handler(req, res) {
     const list = providers(req); const n = Number(q.get('play'));
     if (Number.isInteger(n) && n >= 1 && n <= list.length) { const out = await one(list[n - 1], SAMPLE, 'es'); return out.buf ? sound(out, 'no-store') : json(200, { fallback: true, error: out.error, why: out.why, via: out.via, model: out.model }); }
     const tried = [];
-    for (const p of list) { const o = await one(p, SAMPLE, 'es'); tried.push({ n: tried.length + 1, via: o.via, model: o.model, ok: !!o.buf, ms: o.ms, ...(o.buf ? { bytes: o.buf.length, type: o.type, ...(o.voice ? { voice: o.voice } : {}) } : { error: o.error, why: o.why }) }); }
+    for (const p of list) { const o = await one(p, SAMPLE, 'es'); tried.push({ n: tried.length + 1, via: o.via, model: o.model, ok: !!o.buf, ms: o.ms, ...(o.buf ? { bytes: o.buf.length, type: o.type, ...(o.voice ? { voice: o.voice } : {}), ...(o.warn ? { warn: o.warn } : {}) } : { error: o.error, why: o.why }) }); }
     return json(200, { sample: SAMPLE, tried, fallback: !tried.some((t) => t.ok) });
   }
 
