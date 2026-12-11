@@ -25,9 +25,15 @@ al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Not
   microphone opens by itself when the voice stops, never during it (`listen()`). New word: it waits to hear the
   word; two goes out loud lets the child through; three silences and it stops, leaving "I said it!". Call: one
   tap (Answer), then silence -> listens again -> offers a phrase aloud -> stops and waits for a tap.
+- SPOKEN ENGLISH (Roger, playing it himself, 11 Dec: "I have no idea what they're saying; it needs to be spoken
+  first in Español, then in English"). New word: Spanish then English aloud (first two meetings). Question:
+  Spanish, then English says WHAT TO DO ("Tap the picture for"), then the word again; the meaning is said only
+  after a miss, because English before every try is what stopped his daughter listening in the unicorn game.
+  Call: no answer -> he says it in English and listens again. The card's "English: when stuck / every time"
+  switch says English straight after Spanish everywhere. Roger was told of this choice and can flip the switch.
 - Two players (`PLAYERS` in spanish.js): "Christian" and "Player 2" (the younger: three pictures, shorter
   sentences). The sister's name is deliberately not in this public repo.
-- Checks: `node tools/test-octo-call.mjs` (76; the voice and microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
+- Checks: `node tools/test-octo-call.mjs` (82; the voice and microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
   Spanish voice sounds on their devices, whether either child likes it. Next: Spanish inside mission text
   ("listen and do" while driving), then picture stories.
 

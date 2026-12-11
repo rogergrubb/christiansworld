@@ -64,6 +64,8 @@ export class Tracker {
     else { r.box = 0; r.due = 0; }
     this.w[es] = r; this.save(); return r;
   }
+  asked() { return store.get(this.key + '-asked', 0) || 0; }
+  countAsk() { store.set(this.key + '-asked', this.asked() + 1); }
   met() { return Object.keys(this.w).filter((k) => this.w[k].met > 0).length; }
   stars() { return Object.keys(this.w).filter((k) => (this.w[k].days || []).length >= 3).length; }
   // The words to ask now: met before, due, shakiest first. `from` is the list of missions whose words count.
@@ -78,23 +80,39 @@ export class Tracker {
 // automatically and the speaker in Español speak instantly and automatically."
 // speak() says it out loud straight away and resolves when the voice has finished, so the microphone can
 // open the moment it stops (never while it is talking, or it would hear itself).
-let voice = null;
-const pick = () => { const vs = typeof window !== 'undefined' && window.speechSynthesis ? speechSynthesis.getVoices() : []; const rank = (v) => (/^es[-_](MX|US|419)/i.test(v.lang) ? 3 : /^es/i.test(v.lang) ? 2 : 0) + (/google|natural|paulina|dalia/i.test(v.name || '') ? 0.5 : 0); voice = vs.filter((v) => rank(v) > 0).sort((x, y) => rank(y) - rank(x))[0] || null; };
+let voice = null, voiceEn = null;
+const pick = () => {
+  const vs = typeof window !== 'undefined' && window.speechSynthesis ? speechSynthesis.getVoices() : []; const nice = (v) => (/google|natural|paulina|dalia/i.test(v.name || '') ? 0.5 : 0);
+  const best = (rank) => vs.filter((v) => rank(v) > 0).sort((x, y) => rank(y) - rank(x))[0] || null;
+  voice = best((v) => (/^es[-_](MX|US|419)/i.test(v.lang) ? 3 : /^es/i.test(v.lang) ? 2 : 0) + nice(v));
+  voiceEn = best((v) => (/^en[-_]US/i.test(v.lang) ? 3 : /^en/i.test(v.lang) ? 2 : 0) + nice(v));
+};
+// Roger, 11 Dec, playing it himself: "Since I have no idea what the hell they're saying, it needs to be
+// spoken first in Español, then in English." So English is now SPOKEN, not only shown:
+//   - a new word: Spanish, then its English, out loud (the first two meetings; every time if switched on);
+//   - a question: Spanish, then WHAT TO DO in English ("Tap the picture for..."), then the word again. The
+//     word's meaning is not said before they try, or it stops being recall and becomes matching English,
+//     which is what stopped his daughter listening. After one miss the meaning IS said;
+//   - the call: no answer from the child, and Octoclank says it again in English before listening again.
+// "English: every time" (a switch on the card) says the English straight after the Spanish everywhere.
+export const englishAlways = () => store.get('cw-es-english', 'smart') === 'always';
+export const setEnglishAlways = (on) => store.set('cw-es-english', on ? 'always' : 'smart');
 if (typeof window !== 'undefined' && window.speechSynthesis) { pick(); speechSynthesis.addEventListener?.('voiceschanged', pick); }
 export const spanishVoice = () => voice;
-export function speak(text, { slow = false, pitch = 1, onStart, onEnd } = {}) {
+export function speak(text, { slow = false, pitch = 1, en = false, onStart, onEnd } = {}) {
   return new Promise((done) => {
     let ended = false, guard = 0; const end = () => { if (ended) return; ended = true; clearTimeout(guard); onEnd?.(); done(); };
     const guess = Math.min(9000, 700 + text.length * (slow ? 110 : 75));
     onStart?.();
     const synth = typeof window !== 'undefined' && window.speechSynthesis;
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { guard = setTimeout(end, guess); return; }
-    if (!voice) pick();   // some phones only list their voices late, or never say that they have
+    if (!(en ? voiceEn : voice)) pick();   // some phones only list their voices late, or never say that they have
+    const v = en ? voiceEn : voice;
     try {
       synth.cancel();
-      const u = new SpeechSynthesisUtterance(text); if (voice) u.voice = voice;
-      u.lang = voice ? voice.lang : 'es-MX';   // no Spanish voice listed: ask for Spanish anyway; silence teaches nothing
-      u.rate = slow ? 0.6 : 0.88; u.pitch = pitch; u.onend = end; u.onerror = end;
+      const u = new SpeechSynthesisUtterance(text); if (v) u.voice = v;
+      u.lang = v ? v.lang : en ? 'en-US' : 'es-MX';   // no such voice listed: ask for the language anyway; silence teaches nothing
+      u.rate = en ? 1 : slow ? 0.6 : 0.88; u.pitch = pitch; u.onend = end; u.onerror = end;
       setTimeout(() => { try { synth.speak(u); } catch (e) { end(); } }, 60);   // Chrome can drop a speak() that follows cancel() at once
       guard = setTimeout(end, guess + 4000);
     } catch (e) { guard = setTimeout(end, guess); }
@@ -130,6 +148,7 @@ const CSS = `
 #palabra h2{margin:0;font-family:var(--display);font-weight:400;font-size:22px;color:var(--paint)}
 #pm-es{font-size:clamp(26px,7vw,40px);font-weight:700;line-height:1.15}
 #pm-en{font-size:17px;color:#d9ccff;min-height:1.2em}
+#pm-how{font-size:15px;color:#ffe9a8}
 #pm-pic{font-size:clamp(64px,18vw,110px);line-height:1}
 #pm-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;width:100%}
 #pm-grid.three{grid-template-columns:repeat(3,1fr)}
@@ -151,20 +170,23 @@ export class Palabra {
     const el = this.el = document.createElement('div'); el.id = 'palabra'; el.hidden = true;
     el.innerHTML = `<div class="card" role="dialog" aria-label="Palabra mágica">
       <h2 id="pm-title">Palabra mágica</h2>
-      <div id="pm-pic" aria-hidden="true"></div><div id="pm-es" lang="es"></div><div id="pm-en"></div>
+      <div id="pm-pic" aria-hidden="true"></div><div id="pm-es" lang="es"></div><div id="pm-en"></div><div id="pm-how"></div>
       <div id="pm-grid"></div>
       <div class="row">
         <button class="btn go" id="pm-said" type="button"></button>
         <button class="btn small" id="pm-again" type="button">🔊 Again</button>
         <button class="btn small" id="pm-eng" type="button">❓ English?</button>
         <button class="btn small" id="pm-skip" type="button">Skip</button>
+        <button class="btn small" id="pm-mode" type="button"></button>
       </div>
       <div id="pm-foot"></div></div>`;
     document.body.appendChild(el);
     const $ = (id) => document.getElementById(id); this.$ = $;
     $('pm-said').onclick = () => this.next();
     $('pm-again').onclick = () => this.present(true);
-    $('pm-eng').onclick = () => { if (this.cur) $('pm-en').textContent = this.cur.w.en; };
+    $('pm-eng').onclick = () => { const s = this.cur; if (!s) return; $('pm-en').textContent = s.w.en; const tok = ++this.tok; stopListening(); speak(s.w.en, { en: true }).then(() => { if (tok === this.tok && this.open && s.kind === 'learn') this.hear(tok, 0); }); };
+    const label = () => { $('pm-mode').textContent = englishAlways() ? 'English: every time' : 'English: when stuck'; }; label();
+    $('pm-mode').onclick = () => { setEnglishAlways(!englishAlways()); label(); const s = this.cur; if (!s) return; if (s.kind === 'learn') { s.eng = s.eng || englishAlways(); if (s.eng) $('pm-en').textContent = s.w.en; } else this.how(s); this.present(false); };
     $('pm-skip').onclick = () => this.close(false);
     const eat = (e) => { if (this.open) e.stopImmediatePropagation(); };
     window.addEventListener('keydown', eat, true); window.addEventListener('keyup', eat, true);
@@ -188,11 +210,11 @@ export class Palabra {
     stopListening();
     const s = this.cur = this.steps[++this.i];
     if (!s) return this.close(true);
-    $('pm-en').textContent = ''; $('pm-grid').innerHTML = ''; $('pm-said').textContent = '🗣 I said it!';
+    $('pm-en').textContent = ''; $('pm-how').textContent = ''; $('pm-grid').innerHTML = ''; $('pm-said').textContent = '🗣 I said it!';
     $('pm-foot').textContent = `Palabras: ${this.t.met()} met · ⭐ ${this.t.stars()} learned`;
     if (s.kind === 'learn') {
       // a new word: the picture carries the meaning; English is there only the first two times
-      const withEnglish = this.t.needsEnglish(s.w.es); this.t.meet(s.w.es);
+      const withEnglish = s.eng = this.t.needsEnglish(s.w.es) || englishAlways(); this.t.meet(s.w.es);
       s.spoken = s.w.es; $('pm-title').textContent = 'Palabra nueva';
       $('pm-pic').textContent = s.w.pic; $('pm-pic').hidden = false; $('pm-es').textContent = s.w.es; if (withEnglish) $('pm-en').textContent = s.w.en;
       $('pm-said').hidden = false; $('pm-eng').hidden = withEnglish; $('pm-grid').hidden = true;
@@ -201,6 +223,7 @@ export class Palabra {
       // recall: Spanish only, spoken and written, answered by tapping a picture
       s.spoken = s.w.say === s.w.es ? `¿Cuál es «${s.w.es}»?` : `Toca ${s.w.say}`; $('pm-title').textContent = 'Escucha y toca';
       $('pm-pic').hidden = true; $('pm-es').textContent = s.spoken; $('pm-said').hidden = true; $('pm-eng').hidden = false;
+      s.coach = this.t.asked() < 6; this.t.countAsk(); this.how(s);   // what to do, in English: said aloud for a player's first six questions, always written
       const grid = $('pm-grid'); grid.hidden = false; grid.className = this.who.choices === 3 ? 'three' : '';
       for (const c of choicesFor(s.w, this.who.choices)) {
         const b = document.createElement('button'); b.type = 'button'; b.textContent = c.pic; b.dataset.es = c.es; b.setAttribute('aria-label', 'picture');
@@ -211,13 +234,19 @@ export class Palabra {
     this.present(false);
   }
 
-  // Say it out loud at once. For a new word, the microphone then opens by itself and waits for the child
-  // to say it: no button. "I said it!" stays for when the microphone is off or cannot make them out.
+  how(s) { this.$('pm-how').textContent = englishAlways() ? `Which one is ${s.w.en}?` : `Tap the picture for «${s.w.es}»`; }
+
+  // Say it out loud at once: Spanish first, then English (see the note above speak()). For a new word the
+  // microphone then opens by itself and waits for the child to say it: no button. "I said it!" stays for
+  // when the microphone is off or cannot make them out.
   async present(slow) {
     const s = this.cur; if (!s || !this.open) return; const tok = ++this.tok; stopListening();
-    await speak(s.spoken, { slow });
-    if (tok !== this.tok || !this.open) return;
-    if (s.kind === 'learn') this.hear(tok, 0);
+    const still = () => tok === this.tok && this.open;
+    await speak(s.spoken, { slow }); if (!still()) return;
+    if (s.kind === 'learn') { if (s.eng) { await speak(s.w.en, { en: true }); if (!still()) return; } this.hear(tok, 0); }
+    else if (englishAlways()) { if (s.missed) this.$('pm-en').textContent = s.w.en; await speak(`Which one is ${s.w.en}?`, { en: true }); }
+    else if (s.missed) { this.$('pm-en').textContent = s.w.en; await speak(s.w.en, { en: true }); }   // after a miss: what it means, out loud
+    else if (s.coach) { await speak('Tap the picture for', { en: true }); if (still()) await speak(s.w.es); }
   }
 
   hear(tok, tries) {

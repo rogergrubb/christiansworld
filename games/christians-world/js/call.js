@@ -12,7 +12,7 @@
 // mission's word list and a few "likes" (kept in this browser) go to /api/octo-call. No name, no audio.
 // If the server or the AI is not there, the call still happens from a script built out of the same words.
 
-import { BANK, plain, wordsOf, Tracker, Palabra, PLAYERS, player, setPlayer, speak, hush, listen, stopListening, canListen, listening } from './spanish.js';
+import { BANK, plain, wordsOf, Tracker, Palabra, PLAYERS, player, setPlayer, speak, hush, listen, stopListening, canListen, listening, englishAlways } from './spanish.js';
 export { plain };
 
 const Q = new URLSearchParams(location.search);
@@ -109,7 +109,7 @@ export class OctoCall {
     $('oc-later').onclick = () => this.close();
     $('oc-hang').onclick = () => this.finish(true);
     $('oc-slow').onclick = async () => { if (this.line && await this.sayLine(this.line.es, true)) this.autoListen(); };
-    $('oc-mean').onclick = () => { if (this.line) $('oc-en').textContent = this.line.en; };
+    $('oc-mean').onclick = async () => { if (!this.line) return; $('oc-en').textContent = this.line.en; if (await this.sayLine(this.line.en, false, true)) this.autoListen(); };
     $('oc-help').onclick = () => this.help();
     $('oc-keys').onclick = () => this.typing(true);
     $('oc-talk').onclick = () => this.talk();
@@ -163,41 +163,45 @@ export class OctoCall {
     this.learn(line.fact);
     $('oc-es').textContent = line.es; this.busy = false; this.silences = 0; $('oc-talk').disabled = false;
     this.el.dataset.via = this.via; this.el.dataset.turns = String(this.history.filter((h) => h.who === 'octo').length);
-    const ok = await this.sayLine(line.es, false);   // spoken the moment it arrives
+    let ok = await this.sayLine(line.es, false);   // spoken the moment it arrives: Spanish first
+    if (ok && englishAlways() && line.en) { $('oc-en').textContent = line.en; ok = await this.sayLine(line.en, false, true); }   // then English, if that is switched on
     if (!this.open) return;
     if (line.done) setTimeout(() => { if (this.open) this.finish(false); }, 900);
     else if (ok) this.autoListen();                  // and the microphone opens the moment he stops
   }
 
-  async help() { const l = this.line, $ = this.$; if (!l || !l.hint_es) return; $('oc-hint').hidden = false; $('oc-hint').innerHTML = ''; const b = document.createElement('b'); b.lang = 'es'; b.textContent = l.hint_es; $('oc-hint').append('You could say: ', b, l.hint_en ? ` (${l.hint_en})` : ''); if (await this.sayLine(l.hint_es, true)) this.autoListen(); }
+  async help() { const l = this.line, $ = this.$; if (!l || !l.hint_es) return; $('oc-hint').hidden = false; $('oc-hint').innerHTML = ''; const b = document.createElement('b'); b.lang = 'es'; b.textContent = l.hint_es; $('oc-hint').append('You could say: ', b, l.hint_en ? ` (${l.hint_en})` : ''); let ok = await this.sayLine(l.hint_es, true); if (ok && l.hint_en) ok = await this.sayLine(l.hint_en, false, true); if (ok) this.autoListen(); }
 
   heard(text) { if (this.busy || !this.open) return; stopListening(); this.idle(); this.$('oc-you').textContent = `You said: ${text}`; this.turn(text.slice(0, 200)); }
 
   // Say a line in Spanish with his mouth moving. Resolves true if nothing newer has been said since, which
   // is when it is safe to open the microphone (never while he is talking: it would hear him).
-  async sayLine(text, slow) {
+  async sayLine(text, slow, en = false) {
     const id = ++this.sp; stopListening(); this.idle();
     const bars = [...document.querySelectorAll('#oc-mouth rect')]; const set = (h) => bars.forEach((b) => { const v = typeof h === 'function' ? h() : h; b.setAttribute('height', v); b.setAttribute('y', 135 - v / 2); });
-    await speak(text, { slow, pitch: 0.75, onStart: () => { clearInterval(this.mouthT); this.mouthT = setInterval(() => set(() => 4 + Math.random() * 20), 90); }, onEnd: () => { if (id === this.sp) { clearInterval(this.mouthT); set(8); } } });
+    await speak(text, { slow, en, pitch: en ? 1 : 0.75, onStart: () => { clearInterval(this.mouthT); this.mouthT = setInterval(() => set(() => 4 + Math.random() * 20), 90); }, onEnd: () => { if (id === this.sp) { clearInterval(this.mouthT); set(8); } } });
     return this.open && id === this.sp;
   }
 
   idle() { const b = this.$('oc-talk'); b.classList.remove('live'); b.textContent = '🎤 Tap to talk'; this.el.dataset.mic = 'off'; }
   noMic() { this.idle(); this.$('oc-note').textContent = 'The microphone is off for this page. Type your answer instead.'; this.typing(true); }
 
-  // The microphone opens by itself after each thing he says. Nothing heard: wait once more, then he offers
-  // a phrase to say, then he stops and waits for a tap, so it never listens on and on to an empty room.
+  // The microphone opens by itself after each thing he says. Nothing heard: he says it again in English and
+  // listens once more, then he offers a phrase to say (Spanish, then what it means), then he stops and waits for a tap, so it never listens on and on to an empty room.
   autoListen() { if (!this.open || this.busy || !this.line || this.line.done) return; if (!canListen()) return this.noMic(); setTimeout(() => { if (this.open && !this.busy && !listening()) this.hear(); }, 250); }
   hear() {
     const $ = this.$, id = this.sp, b = $('oc-talk');
     b.classList.add('live'); b.textContent = '👂 Listening…'; this.el.dataset.mic = 'on';
-    listen((text) => {
+    listen(async (text) => {
       if (!this.open || id !== this.sp) return;
       this.idle();
       if (text) return this.heard(text);
       if (!canListen()) return this.noMic();
       this.silences++;
-      if (this.silences === 1) { $('oc-you').textContent = 'He is listening. Say it out loud!'; this.autoListen(); }
+      if (this.silences === 1) {   // no answer: perhaps they did not understand. Say it in English, then listen again.
+        $('oc-you').textContent = 'He is listening. Say it out loud!';
+        if (!englishAlways() && this.line.en) { $('oc-en').textContent = this.line.en; if (await this.sayLine(this.line.en, false, true)) this.autoListen(); } else this.autoListen();
+      }
       else if (this.silences === 2) this.help();
       else $('oc-you').textContent = 'Tap the green button when you are ready.';
     });

@@ -108,7 +108,7 @@ const errors = [];
 // A stand-in voice and microphone: what was spoken is written down, and the "child" says whatever is queued.
 function fakes(mic) {
   window.__spoken = []; window.__mic = { queue: mic.queue.slice(), mode: mic.mode, starts: 0, overlap: 0 };
-  const synth = { talking: 0, getVoices: () => [{ lang: 'es-MX', name: 'Stand-in' }], cancel() {}, addEventListener() {},
+  const synth = { talking: 0, getVoices: () => [{ lang: 'es-MX', name: 'Stand-in' }, { lang: 'en-US', name: 'Stand-in English' }], cancel() {}, addEventListener() {},
     speak(u) { window.__spoken.push({ text: u.text, lang: u.lang, rate: u.rate }); this.talking++; setTimeout(() => { this.talking--; u.onend && u.onend({}); }, 110); } };
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
   window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
@@ -201,8 +201,8 @@ await page.evaluate(() => { const g = window.__cw; g.state.done = ['welcome', 't
 await page.click('#oc-answer'); await page.waitForFunction(() => document.getElementById('octocall').dataset.turns === '1'); await page.click('#oc-keys');
 check(await page.evaluate(() => document.getElementById('octocall').dataset.via === 'anthropic') && /amarillo \(yellow\)/.test(calls[0].body.system) && /nothing yet/.test(calls[0].body.system) && /with a 8-year-old/.test(calls[0].body.system) && /at most 6 words/.test(calls[0].body.system), 'with an AI behind it, the words of the last finished mission (taxi) are what it is asked to use');
 await page.screenshot({ path: '/tmp/octo-call-3-phone.png' });
-const fits = await page.evaluate(() => { const c = document.querySelector('#octocall .card').getBoundingClientRect(); const h = document.getElementById('oc-hang').getBoundingClientRect(); const f = document.getElementById('oc-face').getBoundingClientRect(); return c.height <= innerHeight && c.width <= innerWidth && h.bottom <= innerHeight && f.height > 50 && f.top >= 0 && document.getElementById('oc-lids').style.display === 'none'; });
-check(fits, 'on a phone held sideways the whole call fits with no scrolling: his face, the talk button and Hang up, eyes open');
+const fits = await page.evaluate(() => { const c = document.querySelector('#octocall .card').getBoundingClientRect(); const h = document.getElementById('oc-hang').getBoundingClientRect(); const f = document.getElementById('oc-face').getBoundingClientRect(); return c.height <= innerHeight && c.width <= innerWidth && h.bottom <= innerHeight && f.height > 50 && f.top >= 0; });
+check(fits, 'on a phone held sideways the whole call fits with no scrolling: his face, the box to answer in and Hang up');
 await say('sí me gusta', 2); await say('rojo', 3);
 await page.waitForFunction(() => document.getElementById('octocall').hidden, null, { timeout: 20000 });
 check(calls[1].body.messages.at(-1).content === 'The child said: "sí me gusta"' && calls.length === 3, 'what the child said is what the AI is told, once a turn');
@@ -220,15 +220,35 @@ await settle();
 await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra').hidden, null, { timeout: 60000 });
 let heard = await page.evaluate(() => ({ spoken: window.__spoken, mic: window.__mic }));
 check(['hola', 'casa', 'carro'].every((w) => heard.spoken.some((u) => u.text === w && /^es/.test(u.lang))) && heard.mic.starts >= 3 && heard.mic.overlap === 0, 'the three new words are spoken in Spanish by themselves, the microphone opens after each, hears the child say it and moves on: no button pressed');
+const order = heard.spoken.map((u) => u.lang.slice(0, 2) + ':' + u.text);
+check(['hola>hello', 'casa>house', 'carro>car'].every((p) => { const [a, b] = p.split('>'); const k = order.indexOf('es:' + a); return k >= 0 && order[k + 1] === 'en:' + b; }), 'a new word is spoken in Spanish first, then in English, before the microphone opens: ' + order.join(' '));
 // a word the microphone cannot make out: two goes out loud and on we go
 await page.evaluate(() => { window.__cw.state.done = ['welcome']; const t = window.__octoCall.tracker; for (const w of ['hola', 'casa', 'carro']) t.mark(w, true); window.__mic.queue = ['piksa', 'pitza']; window.__spoken.length = 0; window.__palabra.start('pizza', t, window.__octoCall.who); });
 await page.waitForFunction(() => document.getElementById('palabra').dataset.step === 'learn:rojo', null, { timeout: 15000 });
-check(await page.evaluate(() => window.__spoken.filter((u) => u.text === 'pizza').length === 2 && window.__spoken.filter((u) => u.text === 'pizza')[1].rate < 0.7), 'if it cannot make the word out, it says it again slower, and after two goes out loud the child is let through');
+check(await page.evaluate(() => { const es = window.__spoken.filter((u) => u.text === 'pizza' && /^es/.test(u.lang)); return es.length === 2 && es[1].rate < 0.7; }), 'if it cannot make the word out, it says it again slower, and after two goes out loud the child is let through');
 // a silent room: it tries three times, then stops listening and leaves the button
 const starts0 = await page.evaluate(() => window.__mic.starts);
 await page.waitForFunction((n) => window.__mic.starts >= n + 3 && document.getElementById('palabra').dataset.mic === 'off' && /I said it/.test(document.getElementById('pm-said').textContent), starts0, { timeout: 15000 });
 await page.waitForTimeout(900);
 check(await page.evaluate((n) => window.__mic.starts === n + 3 && document.getElementById('palabra').dataset.step === 'learn:rojo', starts0), 'in a silent room the microphone gives up after three tries and the "I said it!" button is still there');
+await page.click('#pm-skip');
+// a question: Spanish, then what to do in English, then the word again; the meaning only after a miss
+await page.evaluate(() => { const t = window.__octoCall.tracker; for (const w of ['hola', 'casa', 'carro']) { t.meet(w); t.mark(w, false); } window.__spoken.length = 0; window.__palabra.start('welcome', t, window.__octoCall.who); });
+await page.waitForFunction(() => window.__spoken.length >= 3, null, { timeout: 10000 }); await page.waitForTimeout(300);
+let q = await page.evaluate(() => { const w = document.getElementById('palabra').dataset.step.slice(4); const all = window.__palabra.cur.w; return { w, en: all.en, spoken: window.__spoken.map((u) => u.lang.slice(0, 2) + ':' + u.text), how: document.getElementById('pm-how').textContent, shown: document.getElementById('pm-en').textContent }; });
+check(q.spoken.length === 3 && q.spoken[0].startsWith('es:') && q.spoken[1] === 'en:Tap the picture for' && q.spoken[2] === 'es:' + q.w && q.how === `Tap the picture for «${q.w}»` && q.shown === '' && !q.spoken.includes('en:' + q.en), 'a question is asked in Spanish, then English says what to do, then the word again; its meaning is not given away: ' + q.spoken.join(' / '));
+await page.evaluate(() => { window.__spoken.length = 0; }); await page.click(`#pm-grid button:not([data-es="${q.w}"])`);
+await page.waitForFunction((en) => window.__spoken.some((u) => u.text === en && /^en/.test(u.lang)), q.en, { timeout: 10000 });
+check(await page.evaluate((en) => document.getElementById('pm-en').textContent === en && window.__spoken[0].rate < 0.7 && /^es/.test(window.__spoken[0].lang), q.en), 'after one miss it is said again slowly in Spanish and then its meaning is said in English and shown');
+// the switch: English every time
+await page.evaluate(() => { window.__spoken.length = 0; }); await page.click('#pm-mode');
+await page.waitForFunction(() => window.__spoken.length >= 2, null, { timeout: 10000 });
+check(await page.evaluate((en) => /every time/.test(document.getElementById('pm-mode').textContent) && window.__spoken.some((u) => /^en/.test(u.lang) && u.text === `Which one is ${en}?`) && document.getElementById('pm-how').textContent === `Which one is ${en}?`, q.en), '"English: every time" says the whole question in English straight after the Spanish');
+await page.click('#pm-mode'); check(/when stuck/.test(await page.textContent('#pm-mode')), 'and it switches back'); await page.click('#pm-skip');
+// once a player knows how the game goes, the English instruction is no longer read out (it stays written)
+await page.evaluate(() => { localStorage.setItem('cw-es-words-p1-asked', '6'); const t = window.__octoCall.tracker; for (const w of ['hola', 'casa', 'carro']) t.mark(w, false); window.__spoken.length = 0; window.__palabra.start('welcome', t, window.__octoCall.who); });
+await page.waitForTimeout(900);
+check(await page.evaluate(() => window.__spoken.length === 1 && /^es/.test(window.__spoken[0].lang) && /Tap the picture/.test(document.getElementById('pm-how').textContent)), 'after six questions the instruction is no longer spoken, only written');
 await page.click('#pm-skip');
 // the call: Answer is the only tap
 await page.evaluate(() => { window.__cw.state.done = ['welcome', 'pizza']; window.__spoken.length = 0; window.__mic.queue = ['bien', 'pizza', 'rojo', 'rápido', 'sí me gusta']; window.__mic.overlap = 0; window.__octoCall.ring(); });
@@ -236,14 +256,14 @@ const m5 = await page.evaluate(() => window.__cw.state.money);
 check(await page.evaluate(() => window.__spoken.length === 0 && window.__mic.queue.length === 5), 'while the phone rings nothing is said and nothing is listened to');
 await page.click('#oc-answer');
 await page.waitForFunction(() => document.getElementById('octocall').hidden, null, { timeout: 30000 });
-heard = await page.evaluate(() => ({ spoken: window.__spoken.map((u) => u.text), mic: window.__mic, money: window.__cw.state.money, toast: document.getElementById('toast').textContent }));
-check(heard.spoken.length === 6 && /Hola/.test(heard.spoken[0]) && /Adiós/.test(heard.spoken[5]) && heard.mic.queue.length === 0 && heard.mic.overlap === 0 && heard.money === m5 + 20 + 5 * 10, `a whole call with one tap: every line spoken, every answer heard, the microphone never open while he talks (${heard.spoken.length} lines, +$${heard.money - m5})`);
+heard = await page.evaluate(() => ({ spoken: window.__spoken.map((u) => u.text), langs: window.__spoken.map((u) => u.lang), mic: window.__mic, money: window.__cw.state.money, toast: document.getElementById('toast').textContent }));
+check(heard.spoken.length === 6 && heard.langs.every((l) => /^es/.test(l)) && /Hola/.test(heard.spoken[0]) && /Adiós/.test(heard.spoken[5]) && heard.mic.queue.length === 0 && heard.mic.overlap === 0 && heard.money === m5 + 20 + 5 * 10, `a whole call with one tap: every line spoken, every answer heard, the microphone never open while he talks (${heard.spoken.length} lines, +$${heard.money - m5})`);
 // nobody answers him
 await page.evaluate(() => { window.__spoken.length = 0; window.__mic.queue = []; window.__octoCall.ring(); }); await page.click('#oc-answer');
 const s1 = await page.evaluate(() => window.__mic.starts);
 await page.waitForFunction(() => /Tap the green button/.test(document.getElementById('oc-you').textContent), null, { timeout: 15000 });
 await page.waitForTimeout(900);
-check(await page.evaluate((n) => window.__mic.starts === n + 3 && !document.getElementById('oc-hint').hidden && window.__spoken.some((u) => u.text === 'Bien' && u.rate < 0.7) && document.getElementById('octocall').dataset.mic === 'off' && /Tap to talk/.test(document.getElementById('oc-talk').textContent), s1), 'if the child says nothing he listens again, then offers a phrase out loud, then stops and waits for a tap: he never listens to an empty room for ever');
+check(await page.evaluate((n) => window.__mic.starts === n + 3 && !document.getElementById('oc-hint').hidden && /Hello/.test(document.getElementById('oc-en').textContent) && window.__spoken.findIndex((u) => /^en/.test(u.lang) && /Hello/.test(u.text)) === 1 && window.__spoken.some((u) => u.text === 'Good' && /^en/.test(u.lang)) && window.__spoken.some((u) => u.text === 'Bien' && u.rate < 0.7) && document.getElementById('octocall').dataset.mic === 'off' && /Tap to talk/.test(document.getElementById('oc-talk').textContent), s1), 'if the child says nothing he says it again in English and listens, then offers a phrase (Spanish, then its meaning), then stops and waits for a tap: he never listens to an empty room for ever');
 await page.evaluate(() => { window.__mic.queue = ['bien']; }); await page.click('#oc-talk');
 await page.waitForFunction(() => document.getElementById('octocall').dataset.turns === '2', null, { timeout: 10000 });
 check(await page.evaluate(() => /pizza/.test(document.getElementById('oc-es').textContent)), 'a tap on the green button starts him listening again');
