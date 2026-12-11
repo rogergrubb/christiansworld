@@ -5,6 +5,27 @@
 - Primary user: Christian (plays on a tablet and desktop). Built with his dad, Roger.
 - Non-goals: no framework, no bundler, no accounts, no server.
 
+## Spanish (trial, 11 Dec 2026): only on when the address ends in ?es=1
+Roger: Christian (9) is finding Spanish hard; make the game teach it, for him and for his sister (7-8).
+Built from the research the other thread gathered for the unicorn game (CAL two-way immersion toolkit; Andrä et
+al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Nothing shows without the flag.
+- `js/spanish.js`: 57 words (3 per mission, each with its own picture), a per-player tracker in localStorage
+  (five steps, gaps 0 / 10 min / 1 day / 3 days / 7 days; a miss goes back to the start; a star = right on three
+  different days), and "Palabra mágica": as a mission starts, its new words (picture + Spanish, English only the
+  first two meetings, each needs "I said it!"), then two Spanish-only recall questions answered by tapping a
+  picture. Both right first time pays $50.
+- `js/call.js`: Octoclank phones about 5 s after a mission is finished (or the 📞 button). Tap to talk (Chrome's
+  speech recognition, es-MX), typed box as the other way in, Slower / In English / Help me. Words said aloud
+  count as recalled. Ends by itself after 5-7 lines; pays $20 + $10 a star.
+- `api/octo-call.js` (Vercel function): text in, one JSON line out. AI = ANTHROPIC_API_KEY if Roger adds one in
+  Vercel, else Vercel AI Gateway with the deployment's own OIDC token (no key), else the game's scripted call.
+  Only the game's own addresses may call it; 40 turns per 10 min per address; nothing stored.
+- Two players (`PLAYERS` in spanish.js): "Christian" and "Player 2" (the younger: three pictures, shorter
+  sentences). The sister's name is deliberately not in this public repo.
+- Checks: `node tools/test-octo-call.mjs` (64). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
+  Spanish voice sounds on their devices, whether either child likes it. Next: Spanish inside mission text
+  ("listen and do" while driving), then picture stories.
+
 ## 2. Definition of Done
 - Every change runs in a real browser with zero console errors and is playable by touch, keyboard and gamepad.
 - Saves (`localStorage` key `christians-world-v1`) from older versions must keep loading.
