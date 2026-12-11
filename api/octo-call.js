@@ -52,7 +52,7 @@ function systemPrompt(d) {
 
 HOW YOU TALK
 - Speak Latin American Spanish. ONE short sentence at a time, at most ${(d.age <= 8 ? 4 : 6) + d.level * 2} words, present tense, very common words only.
-- Each line ends with ONE easy question the child can answer in one to four words (yes/no, a colour, a number, a thing they like).
+- EVERY line, including your very first hello, ends with ONE easy question the child can answer in one to four words (yes/no, a colour, a number, a thing they like).
 - Use these words from the mission they just finished whenever they fit: ${d.words.map((w) => `${w.es} (${w.en})`).join(', ') || 'hola, sí, no, me gusta'}.
 - If the child answers in English, or seems confused, or says very little: be kind, say the Spanish for what they meant inside your next line, and ask something easier.
 - If their Spanish has a mistake, do not point it out. Just say it back the right way, happily, inside your line.
@@ -142,6 +142,9 @@ async function handler(req, res) {
   const out = await ask(p, d);
   if (out.error) return send(200, { fallback: true, error: out.error, via: p.name, ...(selftest && out.why ? { why: out.why } : {}) });   // the reason is only shown to the self-test, never to the game
   if (d.octoTurns + 1 >= MAX_TURNS) out.line.done = true;
+  // SEEN LIVE (11 Dec): his very first line came back as a greeting with no question, which leaves a child
+  // with nothing to answer. An opening line always ends in a question.
+  if (d.octoTurns === 0 && !out.line.done && !out.line.es.includes('?')) { out.line.es += ' ¿Cómo estás?'; out.line.en += ' How are you?'; out.line.hint_es = 'Bien'; out.line.hint_en = 'Good'; }
   return send(200, { line: out.line, via: p.name });
 }
 

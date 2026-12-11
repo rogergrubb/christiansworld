@@ -55,6 +55,9 @@ check(T.parseLine('no json here') === null && T.parseLine('{"en":"no spanish"}')
 reply = 'I cannot do that.'; r = await post({ history: [] }); check(r.json.fallback === true && !r.json.line, 'an unreadable reply sends the game to its script');
 reply = { status: 529 }; r = await post({ history: [] }); check(r.json.fallback === true && /529/.test(r.json.error), 'an AI that is down sends the game to its script');
 check(r.json.why === undefined, "the AI's own error text is not passed to the game"); r = await run({ method: 'GET', url: '/api/octo-call?selftest=1', headers: {} }); check(r.json.fallback === true && r.json.why === 'upstream said no', 'but the self-test shows it, so a fault can be found');
+reply = line({ es: '¡Hola! Soy Octoclank.', en: 'Hello! I am Octoclank.' }); r = await post({ history: [] });
+check(r.json.line.es === '¡Hola! Soy Octoclank. ¿Cómo estás?' && r.json.line.hint_es === 'Bien', 'an opening line with no question is given one, so the child has something to answer');
+r = await post({ history: [{ who: 'octo', text: '¿Cómo estás?' }, { who: 'kid', text: 'bien' }] }); check(r.json.line.es === '¡Hola! Soy Octoclank.', 'later lines are left as the AI wrote them');
 // the call ends
 reply = line(); calls = [];
 const hist = (n) => Array.from({ length: n * 2 }, (_, k) => ({ who: k % 2 ? 'kid' : 'octo', text: k % 2 ? 'sí' : '¿Te gusta?' }));
