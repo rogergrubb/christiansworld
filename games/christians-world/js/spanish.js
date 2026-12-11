@@ -99,26 +99,88 @@ export const englishAlways = () => store.get('cw-es-english', 'smart') === 'alwa
 export const setEnglishAlways = (on) => store.set('cw-es-english', on ? 'always' : 'smart');
 if (typeof window !== 'undefined' && window.speechSynthesis) { pick(); speechSynthesis.addEventListener?.('voiceschanged', pick); }
 export const spanishVoice = () => voice;
-export function speak(text, { slow = false, pitch = 1, en = false, onStart, onEnd } = {}) {
+
+// THE GOOD VOICE. Roger, 11 Dec, after playing it: "Can you find a model that pronounces Spanish correctly?"
+// The browser's own voice is whatever the device has, and with no Spanish voice installed an English one
+// reads the Spanish. So Spanish is now fetched as real recorded-quality sound from /api/say (a speech model
+// with the language forced to Spanish) and played; the browser's voice is only the fallback, used when the
+// server has no voice set up, is slow, or the sound cannot start. English stays on the browser's voice.
+//   - words and fixed phrases from the game's own list: GET, so the CDN and the browser keep them;
+//   - Octoclank's live lines: POST (they can echo what a child said, which never goes in an address).
+const SAY_V = '1';            // change to make every browser fetch fresh sounds (after a change of voice)
+const clips = new Map();      // text -> Promise<object URL | null>
+let sayOff = 0, audioEl = null, stopClip = null, speakGen = 0;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function clip(text, fixed) {
+  if (clips.has(text)) return clips.get(text);
+  if (Date.now() < sayOff || typeof fetch === 'undefined' || typeof Audio === 'undefined') return Promise.resolve(null);
+  const p = (async () => {
+    try {
+      const r = fixed && text.length <= 48 ? await fetch(`/api/say?l=es&v=${SAY_V}&t=${encodeURIComponent(text)}`)
+        : await fetch('/api/say', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, lang: 'es' }) });
+      if (!r.ok || !/^audio\//.test(r.headers.get('content-type') || '')) { sayOff = Date.now() + 2 * 60 * 1000; clips.delete(text); return null; }   // no voice there: leave it alone for two minutes
+      return URL.createObjectURL(await r.blob());
+    } catch (e) { sayOff = Date.now() + 30 * 1000; clips.delete(text); return null; }
+  })();
+  clips.set(text, p); return p;
+}
+// Fetch sounds before they are needed, so a word is spoken the instant its card appears.
+export const warm = (texts) => { for (const t of texts) if (t) clip(t, true); };
+export const serverVoice = () => Date.now() >= sayOff;
+// One <audio> for everything, started inside the player's first tap or key press: phones only let a page
+// play sound by itself through an element that a real touch has already played.
+const SILENCE = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
+function unlock() { if (audioEl || typeof Audio === 'undefined') return; try { audioEl = new Audio(); audioEl.preload = 'auto'; audioEl.src = SILENCE; const p = audioEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* no sound on this device */ } }
+if (typeof window !== 'undefined') for (const ev of ['pointerdown', 'keydown', 'touchend']) window.addEventListener(ev, unlock, { capture: true, passive: true });
+function playClip(url, slow) {
+  return new Promise((res) => {
+    let fin = false, guard = 0; const a = audioEl || (audioEl = new Audio());
+    const done = (ok) => { if (fin) return; fin = true; clearTimeout(guard); a.onended = a.onerror = null; if (stopClip === stop) stopClip = null; res(ok); };
+    const stop = () => { try { a.pause(); } catch (e) { /* not playing */ } done(true); };
+    try {
+      stopClip?.(); stopClip = stop;
+      a.onended = () => done(true); a.onerror = () => done(false);
+      a.src = url; a.defaultPlaybackRate = a.playbackRate = slow ? 0.72 : 1; a.preservesPitch = true;   // slower, same pitch
+      const p = a.play(); if (p && p.catch) p.catch(() => done(false));
+      guard = setTimeout(() => done(true), 20000);
+    } catch (e) { done(false); }
+  });
+}
+
+export function speak(text, { slow = false, pitch = 1, en = false, fixed = false, onStart, onEnd } = {}) {
+  hush(); const my = ++speakGen;
   return new Promise((done) => {
     let ended = false, guard = 0; const end = () => { if (ended) return; ended = true; clearTimeout(guard); onEnd?.(); done(); };
     const guess = Math.min(9000, 700 + text.length * (slow ? 110 : 75));
-    onStart?.();
-    const synth = typeof window !== 'undefined' && window.speechSynthesis;
-    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { guard = setTimeout(end, guess); return; }
-    if (!(en ? voiceEn : voice)) pick();   // some phones only list their voices late, or never say that they have
-    const v = en ? voiceEn : voice;
-    try {
-      synth.cancel();
-      const u = new SpeechSynthesisUtterance(text); if (v) u.voice = v;
-      u.lang = v ? v.lang : en ? 'en-US' : 'es-MX';   // no such voice listed: ask for the language anyway; silence teaches nothing
-      u.rate = en ? 1 : slow ? 0.6 : 0.88; u.pitch = pitch; u.onend = end; u.onerror = end;
-      setTimeout(() => { try { synth.speak(u); } catch (e) { end(); } }, 60);   // Chrome can drop a speak() that follows cancel() at once
-      guard = setTimeout(end, guess + 4000);
-    } catch (e) { guard = setTimeout(end, guess); }
+    const browserVoice = () => {
+      onStart?.();
+      const synth = typeof window !== 'undefined' && window.speechSynthesis;
+      if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { guard = setTimeout(end, guess); return; }
+      if (!(en ? voiceEn : voice)) pick();   // some phones only list their voices late, or never say that they have
+      const v = en ? voiceEn : voice;
+      try {
+        synth.cancel();
+        const u = new SpeechSynthesisUtterance(text); if (v) u.voice = v;
+        u.lang = v ? v.lang : en ? 'en-US' : 'es-MX';   // no such voice listed: ask for the language anyway; silence teaches nothing
+        u.rate = en ? 1 : slow ? 0.6 : 0.88; u.pitch = pitch; u.onend = end; u.onerror = end;
+        setTimeout(() => { if (my !== speakGen) return end(); try { synth.speak(u); } catch (e) { end(); } }, 60);   // Chrome can drop a speak() that follows cancel() at once
+        guard = setTimeout(end, guess + 4000);
+      } catch (e) { guard = setTimeout(end, guess); }
+    };
+    if (en) return browserVoice();
+    // Spanish: the good voice if it comes back in time, otherwise the browser's.
+    Promise.race([clip(text, fixed), wait(fixed ? 2500 : 4500).then(() => null)]).then(async (url) => {
+      if (my !== speakGen) return end();          // something newer is being said
+      if (!url) return browserVoice();
+      onStart?.();
+      const ok = await playClip(url, slow);
+      if (ok || my !== speakGen) return end();
+      browserVoice();                               // the sound would not start (a phone before its first tap)
+    });
   });
 }
-export const hush = () => { try { window.speechSynthesis?.cancel(); } catch (e) { /* not speaking */ } };
+// hush() also cancels a line that is still being fetched: it will not start late, over whatever came next.
+export const hush = () => { speakGen++; try { stopClip?.(); } catch (e) { /* not playing */ } try { window.speechSynthesis?.cancel(); } catch (e) { /* not speaking */ } };
 
 // The microphone. listen(done) opens it once and calls done(text, why, everythingItMightHaveBeen) when the
 // child stops talking; text is '' if nothing was heard. stopListening() closes it without calling done.
@@ -163,6 +225,8 @@ export const shuffle = (a, rnd = Math.random) => { const b = a.slice(); for (let
 // Wrong pictures for a question: from other missions, never the same picture or the same English.
 export function choicesFor(w, n, rnd = Math.random) { const others = shuffle(ALL.filter((x) => x.mission !== w.mission && x.pic !== w.pic && x.en !== w.en), rnd).slice(0, n - 1); return shuffle([w, ...others], rnd); }
 
+const askLine = (w) => (w.say === w.es ? `¿Cuál es «${w.es}»?` : `Toca ${w.say}`);
+
 export class Palabra {
   constructor(game) {
     this.g = game; this.open = false; this.tok = 0;
@@ -202,6 +266,7 @@ export class Palabra {
     if (!this.steps.length) return false;
     this.t = tracker; this.who = who; this.i = -1; this.asked = ask.length; this.right = 0;
     this.open = true; this.wasPaused = this.g.paused; this.g.paused = true; this.g.input?.down?.clear?.();
+    warm(this.steps.flatMap((s) => [s.w.es, s.kind === 'ask' ? askLine(s.w) : '']));   // have the sounds ready before the cards need them
     this.el.hidden = false; this.next(); return true;
   }
 
@@ -221,7 +286,7 @@ export class Palabra {
       this.el.dataset.step = 'learn:' + s.w.es;
     } else {
       // recall: Spanish only, spoken and written, answered by tapping a picture
-      s.spoken = s.w.say === s.w.es ? `¿Cuál es «${s.w.es}»?` : `Toca ${s.w.say}`; $('pm-title').textContent = 'Escucha y toca';
+      s.spoken = askLine(s.w); $('pm-title').textContent = 'Escucha y toca';
       $('pm-pic').hidden = true; $('pm-es').textContent = s.spoken; $('pm-said').hidden = true; $('pm-eng').hidden = false;
       s.coach = this.t.asked() < 6; this.t.countAsk(); this.how(s);   // what to do, in English: said aloud for a player's first six questions, always written
       const grid = $('pm-grid'); grid.hidden = false; grid.className = this.who.choices === 3 ? 'three' : '';
@@ -242,11 +307,11 @@ export class Palabra {
   async present(slow) {
     const s = this.cur; if (!s || !this.open) return; const tok = ++this.tok; stopListening();
     const still = () => tok === this.tok && this.open;
-    await speak(s.spoken, { slow }); if (!still()) return;
+    await speak(s.spoken, { slow, fixed: true }); if (!still()) return;
     if (s.kind === 'learn') { if (s.eng) { await speak(s.w.en, { en: true }); if (!still()) return; } this.hear(tok, 0); }
     else if (englishAlways()) { if (s.missed) this.$('pm-en').textContent = s.w.en; await speak(`Which one is ${s.w.en}?`, { en: true }); }
     else if (s.missed) { this.$('pm-en').textContent = s.w.en; await speak(s.w.en, { en: true }); }   // after a miss: what it means, out loud
-    else if (s.coach) { await speak('Tap the picture for', { en: true }); if (still()) await speak(s.w.es); }
+    else if (s.coach) { await speak('Tap the picture for', { en: true }); if (still()) await speak(s.w.es, { fixed: true }); }
   }
 
   hear(tok, tries) {
@@ -261,7 +326,7 @@ export class Palabra {
       tries++;
       if (text && tries >= 2) return go('👍 ¡Bien!');   // they have had two goes out loud: a microphone that cannot make out a child must not hold them up
       if (!canListen() || tries >= 3) { $('pm-said').textContent = '🗣 I said it!'; return; }   // quiet room, or no microphone: the button is there
-      speak(s.spoken, { slow: true }).then(() => { if (tok === this.tok && this.open) this.hear(tok, tries); });
+      speak(s.spoken, { slow: true, fixed: true }).then(() => { if (tok === this.tok && this.open) this.hear(tok, tries); });
     });
   }
 

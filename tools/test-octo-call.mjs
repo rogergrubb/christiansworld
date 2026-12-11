@@ -10,7 +10,16 @@ const check = (ok, what) => { if (ok) pass++; else { fails.push(what); console.l
 // ---- a stand-in for the AI ----
 let calls = []; let reply = null;
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (url, opt) => {
+const voice = { calls: [], reply: null };
+const MP3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(200, 1)]); const WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(200, 2)]);
+globalThis.fetch = async (url, opt = {}) => {
+  if (String(url).includes('elevenlabs.io') || String(url).includes('/v4/ai/speech-model')) {   // a stand-in for the speech models
+    voice.calls.push({ url: String(url), headers: opt.headers || {}, body: opt.body ? JSON.parse(opt.body) : null });
+    const v = voice.reply ? voice.reply(String(url), opt) : { status: 500 };
+    if (v.status && v.status !== 200) return { ok: false, status: v.status, text: async () => v.text || 'voice said no', json: async () => ({}) };
+    if (v.json) return { ok: true, status: 200, json: async () => v.json, text: async () => JSON.stringify(v.json) };
+    return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from(v.buf).buffer, json: async () => { throw new Error('not json'); } };
+  }
   if (!String(url).includes('anthropic.com') && !String(url).includes('ai-gateway.vercel.sh')) return realFetch(url, opt);
   const body = JSON.parse(opt.body); calls.push({ url: String(url), headers: opt.headers, body });
   const r = typeof reply === 'function' ? reply(body) : reply;
@@ -70,6 +79,63 @@ let last; for (let k = 0; k < 42; k++) last = await post({ history: [] }, { 'x-f
 check(last.status === 429 && last.json.fallback === true, 'more than 40 turns in ten minutes from one address is refused (and the game falls back to its script)');
 check(!fs.readFileSync(path.join(root, 'api/octo-call.js'), 'utf8').match(/sk-ant-|Bearer [A-Za-z0-9_-]{20,}/), 'no key is written in the server file');
 
+// ---- the Spanish voice: the server function ----
+const sayH = require(path.join(root, 'api/say.js')); const ST = sayH._test;
+for (const k of ['ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID', 'ELEVENLABS_MODEL', 'AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN', 'SAY_GATEWAY_MODELS', 'SAY_GEMINI_VOICE']) delete process.env[k];
+function runSay(req) {
+  return new Promise((resolve) => {
+    const res = { statusCode: 200, headers: {}, setHeader(k, v) { this.headers[k.toLowerCase()] = v; }, end(t) { resolve({ status: this.statusCode, headers: this.headers, json: /json/.test(this.headers['content-type'] || '') ? JSON.parse(t) : null, buf: Buffer.isBuffer(t) ? t : null }); } };
+    sayH({ method: 'GET', url: '/api/say', ...req, headers: { referer: 'https://christiansworld.app/games/christians-world/?es=1', 'x-forwarded-for': '8.8.' + Math.floor(Math.random() * 250) + '.' + Math.floor(Math.random() * 250), ...(req.headers || {}) } }, res);
+  });
+}
+const tok = { 'x-vercel-oidc-token': 'tok-abc' };
+const getSay = (t, headers = {}) => runSay({ url: '/api/say?l=es&v=1&t=' + encodeURIComponent(t), headers });
+const postSay = (body, headers = {}) => runSay({ method: 'POST', body, headers: { origin: 'https://christiansworld.app', ...headers } });
+const models = () => voice.calls.map((c) => c.headers['ai-model-id']).join();
+r = await getSay('hola'); check(r.json.fallback === true && voice.calls.length === 0, "with no voice set up the game is told to use the browser's voice, and nothing is called");
+r = await getSay('hola', { referer: 'https://evil.example/' }); check(r.status === 403, 'the voice only answers the game');
+r = await runSay({ method: 'PUT' }); check(r.status === 405, 'only GET and POST');
+r = await getSay('¿¿ 123 ??', tok); check(r.status === 400 && voice.calls.length === 0, 'nothing to say is not sent to a voice');
+voice.reply = (u, o) => (o.headers['ai-model-id'] === 'google/gemini-3.8-flash-tts' ? { json: { audio: WAV.toString('base64'), warnings: [] } } : { status: 500 });
+r = await getSay('once', tok); let v0 = voice.calls[0];
+check(r.buf && r.buf.equals(WAV) && r.headers['content-type'] === 'audio/wav' && /max-age=\d+/.test(r.headers['cache-control']) && v0.url === 'https://ai-gateway.vercel.sh/v4/ai/speech-model' && v0.headers.authorization === 'Bearer tok-abc' && v0.body.text === 'once' && v0.body.language === 'es' && v0.body.voice === 'Kore' && /Mexican Spanish/.test(v0.body.instructions), 'a lone word like "once" is sent with the language forced to Spanish, to the first voice in line, and the sound comes back cacheable');
+voice.calls = []; r = await getSay('once', tok); check(r.buf && voice.calls.length === 0, 'a sound already made is not paid for twice');
+ST.reset(); voice.calls = []; voice.reply = (u, o) => (o.headers['ai-model-id'] === 'fish-audio/s3-pro-free' ? { json: { audio: MP3.toString('base64') } } : { status: 403, text: 'Free tier users do not have access to this model.' });
+r = await getSay('perro', tok);
+check(r.buf && r.buf.equals(MP3) && r.headers['content-type'] === 'audio/mpeg' && models() === 'google/gemini-3.8-flash-tts,elevenlabs/eleven-flash-v2.5,fish-audio/s3-pro-free' && r.headers['x-say-via'] === 'gateway:fish-audio/s3-pro-free', 'a voice that refuses is passed over for the next in line');
+voice.calls = []; r = await getSay('gato', tok); check(r.buf && models() === 'fish-audio/s3-pro-free', 'and is then left alone for a while, so every word does not wait on it');
+ST.reset(); voice.reply = () => ({ status: 403, text: 'no credit' }); r = await getSay('sol', tok);
+check(r.json.fallback === true && r.json.why === undefined && r.headers['cache-control'] === 'no-store', "if every voice refuses, the game is told to use the browser's voice; that answer is never cached and the reason is not shown");
+ST.reset(); voice.reply = () => ({ json: { audio: Buffer.from('<html>' + 'an error page, not a sound '.repeat(5) + '</html>').toString('base64') } }); r = await getSay('sol', tok);
+check(r.json && r.json.fallback === true, 'an answer that is not a sound is not passed on as one');
+ST.reset(); process.env.ELEVENLABS_API_KEY = 'xi-test-not-real'; voice.calls = [];
+voice.reply = (u) => (u.endsWith('/v1/voices') ? { json: { voices: [{ voice_id: 'eng1', name: 'Rachel', labels: { accent: 'american', language: 'en' } }, { voice_id: 'cast1', name: 'Carmelo', labels: { language: 'es', accent: 'castilian' } }, { voice_id: 'mex1', name: 'Antonio', labels: { language: 'es', accent: 'mexican' } }] } } : { buf: MP3 });
+r = await postSay({ text: '¡Hola! ¿Te gusta el rojo?', lang: 'es' }, tok); let tts = voice.calls.find((c) => c.url.includes('/text-to-speech/'));
+check(r.buf && r.buf.equals(MP3) && tts.url === 'https://api.elevenlabs.io/v1/text-to-speech/mex1?output_format=mp3_44100_128' && tts.headers['xi-api-key'] === 'xi-test-not-real' && tts.body.model_id === 'eleven_flash_v2_5' && tts.body.language_code === 'es' && tts.body.text === '¡Hola! ¿Te gusta el rojo?' && !voice.calls.some((c) => c.url.includes('ai-gateway')), "an ElevenLabs key in the environment wins: the account's Mexican voice is picked over its Castilian and English ones, and the language is forced");
+check(r.headers['cache-control'] === 'no-store' && !JSON.stringify(r.headers).includes('xi-test-not-real'), "a live line is never cached, and the key never comes back to the browser");
+ST.reset(); voice.calls = []; process.env.ELEVENLABS_VOICE_ID = 'chosen9'; r = await getSay('casa');
+check(r.buf && voice.calls.length === 1 && voice.calls[0].url.includes('/text-to-speech/chosen9?'), 'a voice named in the environment is used without looking'); delete process.env.ELEVENLABS_VOICE_ID;
+ST.reset(); voice.calls = []; voice.reply = (u) => (u.endsWith('/v1/voices') ? { status: 401 } : { buf: MP3 }); r = await getSay('casa');
+check(r.buf && voice.calls.at(-1).url.includes('/text-to-speech/JBFqnCBsd6RMkjVDRZzb?'), 'a key that may not list voices still speaks');
+ST.reset(); voice.calls = []; process.env.ELEVENLABS_MODEL = 'eleven_turbo_v2_5'; voice.reply = (u, o) => (u.endsWith('/v1/voices') ? { json: { voices: [] } } : JSON.parse(o.body).language_code ? { status: 400 } : { buf: MP3 }); r = await getSay('mesa');
+check(r.buf && voice.calls.filter((c) => c.url.includes('/text-to-speech/')).length === 2 && voice.calls.at(-1).body.language_code === undefined, 'if the model will not take a forced language it is asked again without one'); delete process.env.ELEVENLABS_MODEL;
+ST.reset(); voice.calls = []; voice.reply = (u) => (u.includes('elevenlabs.io') ? { status: 500 } : { json: { audio: WAV.toString('base64') } }); r = await getSay('luna', tok);
+check(r.buf && r.buf.equals(WAV) && /^gateway:/.test(r.headers['x-say-via']), 'if ElevenLabs is down the next voice in line answers');
+ST.reset(); voice.calls = []; voice.reply = (u) => (u.endsWith('/v1/voices') ? { json: { voices: [] } } : { buf: MP3 });
+await postSay({ text: 'a'.repeat(999) }); const longPost = voice.calls.at(-1).body.text.length; await getSay('b'.repeat(999)); const longGet = voice.calls.at(-1).body.text.length;
+check(longPost === ST.MAX_POST && longGet === ST.MAX_GET && !/[<>{}«»\/\\]/.test(ST.clean('<script>alert(1)</script> «hola» {x} \\ ', 99)) && ST.clean('¿Cuál es «hola»?', 48) === '¿Cuál es hola?', 'what is sent to a voice is capped (48 in an address, 220 in a line) and stripped to letters and plain punctuation');
+check(ST.rankVoice({ labels: { language: 'es', accent: 'mexican' } }) > ST.rankVoice({ labels: { language: 'es', accent: 'castilian' } }) && ST.rankVoice({ labels: { language: 'en' }, verified_languages: [{ language: 'es', locale: 'es-MX' }] }) > 0 && ST.rankVoice({ labels: { language: 'en', accent: 'american' } }) === 0, 'Mexican and Latin American voices rank first, other Spanish next, English not at all');
+delete process.env.ELEVENLABS_API_KEY; ST.reset(); voice.calls = [];
+voice.reply = (u, o) => (o.headers['ai-model-id'] === 'google/gemini-3.8-flash-tts' ? { status: 403, text: 'Free tier users do not have access' } : o.headers['ai-model-id'] === 'elevenlabs/eleven-flash-v2.5' ? { json: { audio: MP3.toString('base64') } } : { status: 500 });
+r = await runSay({ url: '/api/say?selftest=1', headers: { referer: '', ...tok } });
+check(r.json.tried.length === 3 && r.json.tried[0].ok === false && r.json.tried[0].why === 'Free tier users do not have access' && r.json.tried[1].ok === true && r.json.tried[1].bytes === MP3.length && r.json.fallback === false && /niño/.test(r.json.sample) && voice.calls.every((c) => c.body.text === ST.SAMPLE), 'the self-test asks every voice the same sentence and says which answered and why the others did not');
+r = await runSay({ url: '/api/say?selftest=1&play=2', headers: { referer: '', ...tok } }); check(r.buf && r.buf.equals(MP3) && r.headers['cache-control'] === 'no-store', 'and can send one of them back to be listened to');
+let lastSay; for (let k = 0; k < 10; k++) lastSay = await runSay({ url: '/api/say?selftest=1', headers: { referer: '', ...tok } }); check(lastSay.status === 429, 'the self-test is rationed, because each one asks every voice');
+ST.reset(); voice.reply = () => ({ json: { audio: WAV.toString('base64') } });
+for (let k = 0; k < 92; k++) lastSay = await getSay('hola', { ...tok, 'x-forwarded-for': '7.7.7.8' }); check(lastSay.status === 429 && lastSay.json.fallback === true, 'more than 90 sounds in ten minutes from one address is refused');
+check(!fs.readFileSync(path.join(root, 'api/say.js'), 'utf8').match(/sk_[a-f0-9]{20,}|xi-api-key': '[^']|Bearer [A-Za-z0-9_-]{20,}/), 'no key is written in the voice file');
+ST.reset(); voice.calls = []; voice.reply = null;
+
 // ---- the words and who knows them ----
 const SP = await import(path.join(root, 'games/christians-world/js/spanish.js'));
 check(SP.ALL.length === 57 && new Set(SP.ALL.map((w) => w.es)).size === 57 && new Set(SP.ALL.map((w) => w.pic)).size === 57 && SP.ALL.every((w) => w.en && w.pic && w.say), 'every word has its own picture, its English and a way to say it');
@@ -92,7 +158,16 @@ check(SP.PLAYERS.length === 2 && SP.PLAYERS[1].age < SP.PLAYERS[0].age && SP.PLA
 const { chromium } = require('/home/claude/christians-world/node_modules/playwright');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.ico': 'image/x-icon', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg' };
 let apiMode = 'script';
+let sayMode = 'off', sayHits = [];   // off: no voice on the server (the browser's voice is used) | on | slow
 const server = http.createServer((req, res) => {
+  if (req.url.startsWith('/api/say')) {
+    let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
+      sayHits.push({ method: req.method, url: decodeURIComponent(req.url), body: raw }); delete process.env.ELEVENLABS_API_KEY;
+      if (sayMode === 'off') delete req.headers['x-vercel-oidc-token']; else req.headers['x-vercel-oidc-token'] = 'tok-test';
+      req.body = raw; req.headers['x-forwarded-for'] = '6.6.' + Math.floor(Math.random() * 250) + '.' + Math.floor(Math.random() * 250);
+      if (sayMode === 'slow') setTimeout(() => sayH(req, res), 3600); else sayH(req, res);
+    }); return;
+  }
   if (req.url.startsWith('/api/octo-call')) {
     let raw = ''; req.on('data', (c) => { raw += c; }); req.on('end', () => {
       if (apiMode === 'script') { delete process.env.ANTHROPIC_API_KEY; } else process.env.ANTHROPIC_API_KEY = 'test-key-not-real';
@@ -107,12 +182,25 @@ const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable
 const errors = [];
 // A stand-in voice and microphone: what was spoken is written down, and the "child" says whatever is queued.
 function fakes(mic) {
+  // a stand-in for <audio>: what was played is written down (the test's sounds carry their own text)
+  window.__played = []; window.__talking = 0; window.__audio = { blocked: false };
+  window.Audio = class {
+    constructor() { this.playbackRate = 1; this.defaultPlaybackRate = 1; }
+    play() {
+      if (String(this.src).startsWith('data:')) return Promise.resolve();
+      if (window.__audio.blocked) return Promise.reject(new Error('NotAllowedError'));
+      const rec = { rate: this.playbackRate, text: '' }; window.__played.push(rec);
+      fetch(this.src).then((r) => r.arrayBuffer()).then((b) => { rec.text = new TextDecoder().decode(new Uint8Array(b).slice(84)); }).catch(() => {});
+      window.__talking++; this._t = setTimeout(() => { this._t = 0; window.__talking--; this.onended && this.onended({}); }, 110); return Promise.resolve();
+    }
+    pause() { if (this._t) { clearTimeout(this._t); this._t = 0; window.__talking--; } }
+  };
   window.__spoken = []; window.__mic = { queue: mic.queue.slice(), mode: mic.mode, starts: 0, overlap: 0 };
   const synth = { talking: 0, getVoices: () => [{ lang: 'es-MX', name: 'Stand-in' }, { lang: 'en-US', name: 'Stand-in English' }], cancel() {}, addEventListener() {},
     speak(u) { window.__spoken.push({ text: u.text, lang: u.lang, rate: u.rate }); this.talking++; setTimeout(() => { this.talking--; u.onend && u.onend({}); }, 110); } };
   Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
   window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
-  class SR { start() { const m = window.__mic; m.starts++; if (synth.talking) m.overlap++; setTimeout(() => { if (this.gone) return; if (m.mode === 'blocked') this.onerror && this.onerror({ error: 'not-allowed' }); else { const t = m.queue.shift(); if (t) this.onresult && this.onresult({ results: [[{ transcript: t }]] }); else this.onerror && this.onerror({ error: 'no-speech' }); } this.onend && this.onend(); }, 50); } abort() { this.gone = true; } stop() { this.abort(); } }
+  class SR { start() { const m = window.__mic; m.starts++; if (synth.talking || window.__talking) m.overlap++; setTimeout(() => { if (this.gone) return; if (m.mode === 'blocked') this.onerror && this.onerror({ error: 'not-allowed' }); else { const t = m.queue.shift(); if (t) this.onresult && this.onresult({ results: [[{ transcript: t }]] }); else this.onerror && this.onerror({ error: 'no-speech' }); } this.onend && this.onend(); }, 50); } abort() { this.gone = true; } stop() { this.abort(); } }
   window.SpeechRecognition = SR; window.webkitSpeechRecognition = SR;
 }
 async function open(query, size = { width: 1100, height: 700 }, who = null, mic = { mode: 'blocked', queue: [] }) {
@@ -272,6 +360,38 @@ await page.evaluate(() => { window.__mic.mode = 'blocked'; });
 await page.waitForFunction(() => !document.getElementById('oc-type').hidden && /Type your answer/.test(document.getElementById('oc-note').textContent), null, { timeout: 10000 });
 check(true, 'if the microphone is refused, the box to type in appears by itself');
 await page.click('#oc-hang'); await page.close();
+
+// ---- the good voice: Spanish comes from the server's speech model, English from the browser ----
+sayMode = 'on'; sayHits = []; ST.reset(); apiMode = 'script';
+voice.reply = (u, o) => ({ json: { audio: Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(80, 1), Buffer.from(JSON.parse(o.body).text)]).toString('base64') } });
+page = await open('?es=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
+await settle();
+await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra').hidden, null, { timeout: 60000 });
+const sounds = () => page.evaluate(() => ({ played: window.__played, spoken: window.__spoken.map((u) => u.lang.slice(0, 2) + ':' + u.text), mic: window.__mic }));
+let gv = await sounds();
+check(['hola', 'casa', 'carro'].every((w) => gv.played.some((p) => p.text === w && p.rate === 1)) && !gv.spoken.some((x) => x.startsWith('es:')) && ['hello', 'house', 'car'].every((w) => gv.spoken.includes('en:' + w)), "with a voice on the server, the Spanish words are played from it and the browser's own voice only says the English: " + gv.spoken.join(' '));
+check(gv.mic.starts >= 3 && gv.mic.overlap === 0, 'the microphone still opens by itself after each word, never while the sound is playing');
+check(sayHits.length === 3 && sayHits.every((h) => h.method === 'GET') && sayHits.filter((h) => /[?&]t=hola$/.test(h.url)).length === 1, "each of the game's own words is fetched once, in a way the browser and the CDN can keep: " + sayHits.map((h) => h.url).join(' '));
+await page.evaluate(() => { window.__cw.state.done = ['welcome']; const t = window.__octoCall.tracker; for (const w of ['hola', 'casa', 'carro']) t.mark(w, true); window.__mic.queue = ['piksa', 'pitza']; window.__played.length = 0; window.__palabra.start('pizza', t, window.__octoCall.who); });
+await page.waitForFunction(() => document.getElementById('palabra').dataset.step === 'learn:rojo', null, { timeout: 15000 });
+gv = await sounds(); const pz = gv.played.filter((p) => p.text === 'pizza');
+check(pz.length === 2 && pz[0].rate === 1 && pz[1].rate < 0.8 && sayHits.filter((h) => /[?&]t=pizza$/.test(h.url)).length === 1, 'said again slower is the same sound played slower, not fetched again');
+await page.click('#pm-skip');
+// Octoclank's lines can echo a child, so they are never put in an address
+sayHits = []; await page.evaluate(() => { window.__cw.state.done = ['welcome', 'pizza']; window.__played.length = 0; window.__spoken.length = 0; window.__mic.queue = ['bien', 'pizza', 'rojo', 'rápido', 'sí me gusta']; window.__mic.overlap = 0; window.__octoCall.ring(); });
+await page.click('#oc-answer'); await page.waitForFunction(() => document.getElementById('octocall').hidden, null, { timeout: 30000 });
+gv = await sounds();
+check(gv.played.length === 6 && /Hola/.test(gv.played[0].text) && /Adiós/.test(gv.played[5].text) && !gv.spoken.some((x) => x.startsWith('es:')) && gv.mic.overlap === 0 && gv.mic.queue.length === 0, "a whole call in the good voice: all six of Octoclank's lines played, every answer heard, the microphone never open over him");
+check(sayHits.length === 6 && sayHits.every((h) => h.method === 'POST' && !h.url.includes('t=')), "Octoclank's lines are sent in the body, never in an address");
+// a slow server must not leave a silence, and a phone that will not start the sound must still speak
+sayMode = 'slow'; await page.evaluate(() => { window.__spoken.length = 0; window.__played.length = 0; window.__mic.queue = []; window.__palabra.start('taxi', window.__octoCall.tracker, window.__octoCall.who); });
+await page.waitForFunction(() => window.__spoken.some((u) => u.text === 'taxi' && /^es/.test(u.lang)), null, { timeout: 8000 });
+check((await sounds()).played.length === 0, "if the server's voice takes too long, the browser's voice says the word instead of leaving a silence");
+await page.click('#pm-skip'); sayMode = 'on'; await page.waitForTimeout(4000);
+await page.evaluate(() => { window.__audio.blocked = true; window.__spoken.length = 0; window.__played.length = 0; window.__palabra.start('bus', window.__octoCall.tracker, window.__octoCall.who); });
+await page.waitForFunction(() => window.__spoken.some((u) => u.text === 'autobús' && /^es/.test(u.lang)), null, { timeout: 8000 });
+check(true, "if the device will not start the sound, the browser's voice says it");
+await page.click('#pm-skip'); await page.close(); sayMode = 'off';
 
 check(errors.length === 0, 'no errors in the browser: ' + errors.slice(0, 3).join(' | '));
 await browser.close(); server.close();
