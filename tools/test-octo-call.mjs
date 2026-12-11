@@ -105,8 +105,18 @@ const server = http.createServer((req, res) => {
 const base = `http://localhost:${server.address().port}/games/christians-world/`;
 const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 const errors = [];
-async function open(query, size = { width: 1100, height: 700 }, who = null) {
-  const page = await browser.newPage({ viewport: size });
+// A stand-in voice and microphone: what was spoken is written down, and the "child" says whatever is queued.
+function fakes(mic) {
+  window.__spoken = []; window.__mic = { queue: mic.queue.slice(), mode: mic.mode, starts: 0, overlap: 0 };
+  const synth = { talking: 0, getVoices: () => [{ lang: 'es-MX', name: 'Stand-in' }], cancel() {}, addEventListener() {},
+    speak(u) { window.__spoken.push({ text: u.text, lang: u.lang, rate: u.rate }); this.talking++; setTimeout(() => { this.talking--; u.onend && u.onend({}); }, 110); } };
+  Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  window.SpeechSynthesisUtterance = class { constructor(t) { this.text = t; } };
+  class SR { start() { const m = window.__mic; m.starts++; if (synth.talking) m.overlap++; setTimeout(() => { if (this.gone) return; if (m.mode === 'blocked') this.onerror && this.onerror({ error: 'not-allowed' }); else { const t = m.queue.shift(); if (t) this.onresult && this.onresult({ results: [[{ transcript: t }]] }); else this.onerror && this.onerror({ error: 'no-speech' }); } this.onend && this.onend(); }, 50); } abort() { this.gone = true; } stop() { this.abort(); } }
+  window.SpeechRecognition = SR; window.webkitSpeechRecognition = SR;
+}
+async function open(query, size = { width: 1100, height: 700 }, who = null, mic = { mode: 'blocked', queue: [] }) {
+  const page = await browser.newPage({ viewport: size }); await page.addInitScript(fakes, mic);
   page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error' && !/favicon|fonts\.g/.test(m.text() + ' ' + (m.location()?.url || ''))) errors.push(m.text() + ' ' + (m.location()?.url || '')); });
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   await page.goto(base + query); await page.waitForFunction(() => window.__cw && !document.getElementById('btn-new').disabled, null, { timeout: 60000 });
@@ -203,6 +213,46 @@ check(/already know they like: likes pizza/.test(calls[0].body.system), 'and the
 reply = { status: 500 }; await say('hola', 2);
 check(await page.evaluate(() => document.getElementById('octocall').dataset.via === 'script' && /Repite conmigo/.test(document.getElementById('oc-es').textContent)), 'if the AI drops out mid-call the script picks the call up');
 await page.close();
+// ---- hands-free: he speaks at once, the microphone opens by itself, no buttons ----
+apiMode = 'script';
+page = await open('?es=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
+await settle();
+await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra').hidden, null, { timeout: 60000 });
+let heard = await page.evaluate(() => ({ spoken: window.__spoken, mic: window.__mic }));
+check(['hola', 'casa', 'carro'].every((w) => heard.spoken.some((u) => u.text === w && /^es/.test(u.lang))) && heard.mic.starts >= 3 && heard.mic.overlap === 0, 'the three new words are spoken in Spanish by themselves, the microphone opens after each, hears the child say it and moves on: no button pressed');
+// a word the microphone cannot make out: two goes out loud and on we go
+await page.evaluate(() => { window.__cw.state.done = ['welcome']; const t = window.__octoCall.tracker; for (const w of ['hola', 'casa', 'carro']) t.mark(w, true); window.__mic.queue = ['piksa', 'pitza']; window.__spoken.length = 0; window.__palabra.start('pizza', t, window.__octoCall.who); });
+await page.waitForFunction(() => document.getElementById('palabra').dataset.step === 'learn:rojo', null, { timeout: 15000 });
+check(await page.evaluate(() => window.__spoken.filter((u) => u.text === 'pizza').length === 2 && window.__spoken.filter((u) => u.text === 'pizza')[1].rate < 0.7), 'if it cannot make the word out, it says it again slower, and after two goes out loud the child is let through');
+// a silent room: it tries three times, then stops listening and leaves the button
+const starts0 = await page.evaluate(() => window.__mic.starts);
+await page.waitForFunction((n) => window.__mic.starts >= n + 3 && document.getElementById('palabra').dataset.mic === 'off' && /I said it/.test(document.getElementById('pm-said').textContent), starts0, { timeout: 15000 });
+await page.waitForTimeout(900);
+check(await page.evaluate((n) => window.__mic.starts === n + 3 && document.getElementById('palabra').dataset.step === 'learn:rojo', starts0), 'in a silent room the microphone gives up after three tries and the "I said it!" button is still there');
+await page.click('#pm-skip');
+// the call: Answer is the only tap
+await page.evaluate(() => { window.__cw.state.done = ['welcome', 'pizza']; window.__spoken.length = 0; window.__mic.queue = ['bien', 'pizza', 'rojo', 'rápido', 'sí me gusta']; window.__mic.overlap = 0; window.__octoCall.ring(); });
+const m5 = await page.evaluate(() => window.__cw.state.money);
+check(await page.evaluate(() => window.__spoken.length === 0 && window.__mic.queue.length === 5), 'while the phone rings nothing is said and nothing is listened to');
+await page.click('#oc-answer');
+await page.waitForFunction(() => document.getElementById('octocall').hidden, null, { timeout: 30000 });
+heard = await page.evaluate(() => ({ spoken: window.__spoken.map((u) => u.text), mic: window.__mic, money: window.__cw.state.money, toast: document.getElementById('toast').textContent }));
+check(heard.spoken.length === 6 && /Hola/.test(heard.spoken[0]) && /Adiós/.test(heard.spoken[5]) && heard.mic.queue.length === 0 && heard.mic.overlap === 0 && heard.money === m5 + 20 + 5 * 10, `a whole call with one tap: every line spoken, every answer heard, the microphone never open while he talks (${heard.spoken.length} lines, +$${heard.money - m5})`);
+// nobody answers him
+await page.evaluate(() => { window.__spoken.length = 0; window.__mic.queue = []; window.__octoCall.ring(); }); await page.click('#oc-answer');
+const s1 = await page.evaluate(() => window.__mic.starts);
+await page.waitForFunction(() => /Tap the green button/.test(document.getElementById('oc-you').textContent), null, { timeout: 15000 });
+await page.waitForTimeout(900);
+check(await page.evaluate((n) => window.__mic.starts === n + 3 && !document.getElementById('oc-hint').hidden && window.__spoken.some((u) => u.text === 'Bien' && u.rate < 0.7) && document.getElementById('octocall').dataset.mic === 'off' && /Tap to talk/.test(document.getElementById('oc-talk').textContent), s1), 'if the child says nothing he listens again, then offers a phrase out loud, then stops and waits for a tap: he never listens to an empty room for ever');
+await page.evaluate(() => { window.__mic.queue = ['bien']; }); await page.click('#oc-talk');
+await page.waitForFunction(() => document.getElementById('octocall').dataset.turns === '2', null, { timeout: 10000 });
+check(await page.evaluate(() => /pizza/.test(document.getElementById('oc-es').textContent)), 'a tap on the green button starts him listening again');
+// the microphone is refused part way through
+await page.evaluate(() => { window.__mic.mode = 'blocked'; });
+await page.waitForFunction(() => !document.getElementById('oc-type').hidden && /Type your answer/.test(document.getElementById('oc-note').textContent), null, { timeout: 10000 });
+check(true, 'if the microphone is refused, the box to type in appears by itself');
+await page.click('#oc-hang'); await page.close();
+
 check(errors.length === 0, 'no errors in the browser: ' + errors.slice(0, 3).join(' | '));
 await browser.close(); server.close();
 console.log(`${pass} checks passed, ${fails.length} failed`); process.exit(fails.length ? 1 : 0);

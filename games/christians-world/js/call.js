@@ -2,7 +2,8 @@
 //
 // Roger, Dec 2026: Christian is finding Spanish hard; make the game teach it. Duolingo's "Video Call" is the
 // model: a character rings, asks ONE easy question at the learner's level about what they just did, coaches
-// when they are stuck, and hangs up after about a minute. Tap to talk, captions, no clock running.
+// when they are stuck, and hangs up after about a minute. He speaks at once and the microphone opens by
+// itself when he stops (Roger: no pushing buttons); captions; no clock running.
 //
 // TRIAL: this file does nothing unless the page address ends in ?es=1 (or ?call=1), so Roger can try it first.
 // The words, each player's progress and the picture check before a mission are in spanish.js.
@@ -11,7 +12,7 @@
 // mission's word list and a few "likes" (kept in this browser) go to /api/octo-call. No name, no audio.
 // If the server or the AI is not there, the call still happens from a script built out of the same words.
 
-import { BANK, plain, wordsOf, Tracker, Palabra, PLAYERS, player, setPlayer } from './spanish.js';
+import { BANK, plain, wordsOf, Tracker, Palabra, PLAYERS, player, setPlayer, speak, hush, listen, stopListening, canListen, listening } from './spanish.js';
 export { plain };
 
 const Q = new URLSearchParams(location.search);
@@ -103,13 +104,11 @@ export class OctoCall {
   constructor(game) {
     this.g = game; this.tracker = null; this.who = PLAYERS[0]; this.el = build(); this.open = false; this.busy = false; this.line = null; this.history = []; this.stars = 0; this.script = null; this.via = '';
     const $ = (id) => document.getElementById(id); this.$ = $;
-    this.SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-    this.voice = null; this.pickVoice();
-    if (window.speechSynthesis) speechSynthesis.addEventListener?.('voiceschanged', () => this.pickVoice());
+    this.sp = 0; this.silences = 0;
     $('oc-answer').onclick = () => this.answer();
     $('oc-later').onclick = () => this.close();
     $('oc-hang').onclick = () => this.finish(true);
-    $('oc-slow').onclick = () => this.line && this.speak(this.line.es, true);
+    $('oc-slow').onclick = async () => { if (this.line && await this.sayLine(this.line.es, true)) this.autoListen(); };
     $('oc-mean').onclick = () => { if (this.line) $('oc-en').textContent = this.line.en; };
     $('oc-help').onclick = () => this.help();
     $('oc-keys').onclick = () => this.typing(true);
@@ -119,12 +118,6 @@ export class OctoCall {
     const eat = (e) => { if (this.open) e.stopImmediatePropagation(); };
     window.addEventListener('keydown', eat, true); window.addEventListener('keyup', eat, true);
     setInterval(() => this.blink(), 2600);
-  }
-
-  pickVoice() {
-    const vs = window.speechSynthesis ? speechSynthesis.getVoices() : [];
-    const rank = (v) => (/^es[-_](MX|US|419)/i.test(v.lang) ? 3 : /^es/i.test(v.lang) ? 2 : 0) + (/google|natural|paulina|monica/i.test(v.name) ? 0.5 : 0);
-    this.voice = vs.filter((v) => rank(v) > 0).sort((a, b) => rank(b) - rank(a))[0] || null;
   }
 
   facts() { try { return JSON.parse(localStorage.getItem('cw-octo-facts-' + this.who.id) || '[]').filter((f) => typeof f === 'string').slice(0, 8); } catch (e) { return []; } }
@@ -143,16 +136,16 @@ export class OctoCall {
   answer() {
     const $ = this.$; this.beep(false);
     $('oc-ring').hidden = true; $('oc-live').hidden = false; $('oc-face').classList.remove('ring'); $('oc-title').textContent = 'Octoclank';
-    $('oc-note').textContent = this.SR ? 'Tap the green button, then answer out loud in Spanish.' : 'This browser cannot listen. Type your answer instead.';
-    this.typing(!this.SR); this.paint(); this.turn(null);
+    $('oc-note').textContent = canListen() ? 'Just answer out loud in Spanish. He is listening.' : 'This browser cannot listen. Type your answer instead.';
+    this.typing(!canListen()); this.paint(); this.turn(null);
   }
 
-  typing(on) { const $ = this.$; $('oc-type').hidden = !on; $('oc-talk').hidden = on && !this.SR; if (on) setTimeout(() => $('oc-input').focus(), 30); }
+  typing(on) { const $ = this.$; $('oc-type').hidden = !on; $('oc-talk').hidden = on && !canListen(); if (on) setTimeout(() => $('oc-input').focus(), 30); }
   paint() { this.$('oc-stars').textContent = '⭐'.repeat(this.stars); }
 
   // Ask what Octoclank says next: the AI if it answers, the script if it does not.
   async turn(said) {
-    const $ = this.$; this.busy = true; $('oc-talk').disabled = true; $('oc-hint').hidden = true; $('oc-en').textContent = '';
+    const $ = this.$; this.busy = true; this.sp++; stopListening(); this.idle(); $('oc-talk').disabled = true; $('oc-hint').hidden = true; $('oc-en').textContent = '';
     if (said) { this.history.push({ who: 'kid', text: said }); if (this.tracker) for (const w of this.topic.words) if ((' ' + plain(said) + ' ').includes(' ' + plain(w.es) + ' ')) { this.tracker.meet(w.es); this.tracker.mark(w.es, true); } }
     let line = null;
     if (!this.script) {
@@ -168,43 +161,54 @@ export class OctoCall {
     this.line = line; this.history.push({ who: 'octo', text: line.es });
     if (line.praise) { this.stars++; this.paint(); this.chime(); }
     this.learn(line.fact);
-    $('oc-es').textContent = line.es; this.busy = false; $('oc-talk').disabled = false;
+    $('oc-es').textContent = line.es; this.busy = false; this.silences = 0; $('oc-talk').disabled = false;
     this.el.dataset.via = this.via; this.el.dataset.turns = String(this.history.filter((h) => h.who === 'octo').length);
-    await this.speak(line.es, false);
-    if (line.done && this.open) setTimeout(() => this.finish(false), 900);
+    const ok = await this.sayLine(line.es, false);   // spoken the moment it arrives
+    if (!this.open) return;
+    if (line.done) setTimeout(() => { if (this.open) this.finish(false); }, 900);
+    else if (ok) this.autoListen();                  // and the microphone opens the moment he stops
   }
 
-  help() { const l = this.line, $ = this.$; if (!l || !l.hint_es) return; $('oc-hint').hidden = false; $('oc-hint').innerHTML = ''; const b = document.createElement('b'); b.lang = 'es'; b.textContent = l.hint_es; $('oc-hint').append('You could say: ', b, l.hint_en ? ` (${l.hint_en})` : ''); this.speak(l.hint_es, true); }
+  async help() { const l = this.line, $ = this.$; if (!l || !l.hint_es) return; $('oc-hint').hidden = false; $('oc-hint').innerHTML = ''; const b = document.createElement('b'); b.lang = 'es'; b.textContent = l.hint_es; $('oc-hint').append('You could say: ', b, l.hint_en ? ` (${l.hint_en})` : ''); if (await this.sayLine(l.hint_es, true)) this.autoListen(); }
 
-  heard(text) { if (this.busy || !this.open) return; this.$('oc-you').textContent = `You said: ${text}`; this.turn(text.slice(0, 200)); }
+  heard(text) { if (this.busy || !this.open) return; stopListening(); this.idle(); this.$('oc-you').textContent = `You said: ${text}`; this.turn(text.slice(0, 200)); }
 
-  talk() {
-    const $ = this.$; if (this.busy) return;
-    if (this.rec) { try { this.rec.stop(); } catch (e) { /* already stopped */ } return; }
-    if (!this.SR) return this.typing(true);
-    try { speechSynthesis?.cancel(); } catch (e) { /* nothing to stop */ }
-    const rec = this.rec = new this.SR(); rec.lang = 'es-MX'; rec.interimResults = false; rec.maxAlternatives = 1; let got = '';
-    rec.onresult = (e) => { got = e.results[0][0].transcript || ''; };
-    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { $('oc-note').textContent = 'The microphone is switched off for this page. Type your answer instead.'; this.SR = null; this.typing(true); } };
-    rec.onend = () => { this.rec = null; $('oc-talk').classList.remove('live'); $('oc-talk').textContent = '🎤 Tap to talk'; if (got) this.heard(got); else if (this.SR && this.open) $('oc-you').textContent = 'I did not hear you. Tap and try again, or press Help me.'; };
-    $('oc-talk').classList.add('live'); $('oc-talk').textContent = '👂 Listening… tap when done'; $('oc-you').textContent = '';
-    try { rec.start(); } catch (e) { this.rec = null; this.typing(true); }
+  // Say a line in Spanish with his mouth moving. Resolves true if nothing newer has been said since, which
+  // is when it is safe to open the microphone (never while he is talking: it would hear him).
+  async sayLine(text, slow) {
+    const id = ++this.sp; stopListening(); this.idle();
+    const bars = [...document.querySelectorAll('#oc-mouth rect')]; const set = (h) => bars.forEach((b) => { const v = typeof h === 'function' ? h() : h; b.setAttribute('height', v); b.setAttribute('y', 135 - v / 2); });
+    await speak(text, { slow, pitch: 0.75, onStart: () => { clearInterval(this.mouthT); this.mouthT = setInterval(() => set(() => 4 + Math.random() * 20), 90); }, onEnd: () => { if (id === this.sp) { clearInterval(this.mouthT); set(8); } } });
+    return this.open && id === this.sp;
   }
 
-  // Say it out loud in a Spanish voice if the device has one; the words are on screen either way.
-  speak(text, slow) {
-    return new Promise((done) => {
-      const mouth = (on) => { clearInterval(this.mouthT); const bars = [...document.querySelectorAll('#oc-mouth rect')]; const set = (h) => bars.forEach((b, k) => { const v = typeof h === 'function' ? h(k) : h; b.setAttribute('height', v); b.setAttribute('y', 135 - v / 2); }); if (on) this.mouthT = setInterval(() => set(() => 4 + Math.random() * 20), 90); else set(8); };
-      let ended = false; const end = () => { if (ended) return; ended = true; mouth(false); done(); };
-      mouth(true);
-      const guess = Math.min(9000, 700 + text.length * (slow ? 110 : 75));
-      if (!window.speechSynthesis || !this.voice) return setTimeout(end, guess);
-      try {
-        speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text); u.voice = this.voice; u.lang = this.voice.lang; u.rate = slow ? 0.6 : 0.88; u.pitch = 0.75;
-        u.onend = end; u.onerror = end; speechSynthesis.speak(u); setTimeout(end, guess + 4000);
-      } catch (e) { setTimeout(end, guess); }
+  idle() { const b = this.$('oc-talk'); b.classList.remove('live'); b.textContent = '🎤 Tap to talk'; this.el.dataset.mic = 'off'; }
+  noMic() { this.idle(); this.$('oc-note').textContent = 'The microphone is off for this page. Type your answer instead.'; this.typing(true); }
+
+  // The microphone opens by itself after each thing he says. Nothing heard: wait once more, then he offers
+  // a phrase to say, then he stops and waits for a tap, so it never listens on and on to an empty room.
+  autoListen() { if (!this.open || this.busy || !this.line || this.line.done) return; if (!canListen()) return this.noMic(); setTimeout(() => { if (this.open && !this.busy && !listening()) this.hear(); }, 250); }
+  hear() {
+    const $ = this.$, id = this.sp, b = $('oc-talk');
+    b.classList.add('live'); b.textContent = '👂 Listening…'; this.el.dataset.mic = 'on';
+    listen((text) => {
+      if (!this.open || id !== this.sp) return;
+      this.idle();
+      if (text) return this.heard(text);
+      if (!canListen()) return this.noMic();
+      this.silences++;
+      if (this.silences === 1) { $('oc-you').textContent = 'He is listening. Say it out loud!'; this.autoListen(); }
+      else if (this.silences === 2) this.help();
+      else $('oc-you').textContent = 'Tap the green button when you are ready.';
     });
+  }
+
+  // The green button: stop him listening, or start him again.
+  talk() {
+    if (this.busy) return;
+    if (listening()) { this.sp++; stopListening(); this.idle(); return; }
+    if (!canListen()) return this.noMic();
+    hush(); this.sp++; this.silences = 0; this.$('oc-you').textContent = ''; this.hear();
   }
 
   blink() { const lids = document.getElementById('oc-lids'); if (!this.open || !lids) return; lids.style.display = ''; setTimeout(() => { lids.style.display = 'none'; }, 130); }
@@ -223,8 +227,7 @@ export class OctoCall {
 
   close() {
     if (!this.open) return; this.open = false; this.beep(false); clearInterval(this.mouthT);
-    try { this.rec?.abort(); } catch (e) { /* not listening */ } this.rec = null;
-    try { speechSynthesis?.cancel(); } catch (e) { /* not speaking */ }
+    this.sp++; stopListening(); hush();
     this.el.hidden = true; this.g.paused = !!this.wasPaused;
     try { this.g.sound?.ctx?.resume?.(); } catch (e) { /* no sound */ }
     document.getElementById('view')?.focus();

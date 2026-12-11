@@ -20,9 +20,14 @@ al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Not
 - `api/octo-call.js` (Vercel function): text in, one JSON line out. AI = ANTHROPIC_API_KEY if Roger adds one in
   Vercel, else Vercel AI Gateway with the deployment's own OIDC token (no key), else the game's scripted call.
   Only the game's own addresses may call it; 40 turns per 10 min per address; nothing stored.
+- HANDS-FREE (Roger, 11 Dec: "I don't want to be pushing a bunch of buttons"): every word and line is spoken
+  the moment it appears (`speak()` in spanish.js; asks for es-MX even if the device lists no Spanish voice). The
+  microphone opens by itself when the voice stops, never during it (`listen()`). New word: it waits to hear the
+  word; two goes out loud lets the child through; three silences and it stops, leaving "I said it!". Call: one
+  tap (Answer), then silence -> listens again -> offers a phrase aloud -> stops and waits for a tap.
 - Two players (`PLAYERS` in spanish.js): "Christian" and "Player 2" (the younger: three pictures, shorter
   sentences). The sister's name is deliberately not in this public repo.
-- Checks: `node tools/test-octo-call.mjs` (64). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
+- Checks: `node tools/test-octo-call.mjs` (76; the voice and microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
   Spanish voice sounds on their devices, whether either child likes it. Next: Spanish inside mission text
   ("listen and do" while driving), then picture stories.
 

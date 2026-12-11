@@ -7,7 +7,8 @@
 //   - Meaning should come from PICTURES, not translation: every question is answered by tapping a picture.
 //   - RECALL beats hearing it again, at GROWING GAPS: a word got right comes back later each time; a word
 //     missed comes straight back. Kept for each player in this browser.
-//   - SAYING it aloud helps from about seven: a new word only counts after "I said it!".
+//   - SAYING it aloud helps from about seven: a new word is spoken at once, then the microphone opens by
+//     itself and waits to hear the child say it ("I said it!" is the way round a microphone that cannot).
 // Nothing here leaves the device.
 
 // [Spanish, English, picture, how to say it in a command]
@@ -73,11 +74,50 @@ export class Tracker {
 }
 
 // --------------------------------------------------------------------------- voice --
+// Roger, 11 Dec: "I don't want to be pushing a bunch of buttons. Let's have the microphone turn on
+// automatically and the speaker in Español speak instantly and automatically."
+// speak() says it out loud straight away and resolves when the voice has finished, so the microphone can
+// open the moment it stops (never while it is talking, or it would hear itself).
 let voice = null;
-const pick = () => { const vs = window.speechSynthesis ? speechSynthesis.getVoices() : []; const rank = (v) => (/^es[-_](MX|US|419)/i.test(v.lang) ? 3 : /^es/i.test(v.lang) ? 2 : 0); voice = vs.filter((v) => rank(v) > 0).sort((a, b) => rank(b) - rank(a))[0] || null; };
+const pick = () => { const vs = typeof window !== 'undefined' && window.speechSynthesis ? speechSynthesis.getVoices() : []; const rank = (v) => (/^es[-_](MX|US|419)/i.test(v.lang) ? 3 : /^es/i.test(v.lang) ? 2 : 0) + (/google|natural|paulina|dalia/i.test(v.name || '') ? 0.5 : 0); voice = vs.filter((v) => rank(v) > 0).sort((x, y) => rank(y) - rank(x))[0] || null; };
 if (typeof window !== 'undefined' && window.speechSynthesis) { pick(); speechSynthesis.addEventListener?.('voiceschanged', pick); }
 export const spanishVoice = () => voice;
-export function say(text, slow) { if (!voice) return false; try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.voice = voice; u.lang = voice.lang; u.rate = slow ? 0.6 : 0.85; speechSynthesis.speak(u); return true; } catch (e) { return false; } }
+export function speak(text, { slow = false, pitch = 1, onStart, onEnd } = {}) {
+  return new Promise((done) => {
+    let ended = false, guard = 0; const end = () => { if (ended) return; ended = true; clearTimeout(guard); onEnd?.(); done(); };
+    const guess = Math.min(9000, 700 + text.length * (slow ? 110 : 75));
+    onStart?.();
+    const synth = typeof window !== 'undefined' && window.speechSynthesis;
+    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') { guard = setTimeout(end, guess); return; }
+    if (!voice) pick();   // some phones only list their voices late, or never say that they have
+    try {
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(text); if (voice) u.voice = voice;
+      u.lang = voice ? voice.lang : 'es-MX';   // no Spanish voice listed: ask for Spanish anyway; silence teaches nothing
+      u.rate = slow ? 0.6 : 0.88; u.pitch = pitch; u.onend = end; u.onerror = end;
+      setTimeout(() => { try { synth.speak(u); } catch (e) { end(); } }, 60);   // Chrome can drop a speak() that follows cancel() at once
+      guard = setTimeout(end, guess + 4000);
+    } catch (e) { guard = setTimeout(end, guess); }
+  });
+}
+export const hush = () => { try { window.speechSynthesis?.cancel(); } catch (e) { /* not speaking */ } };
+
+// The microphone. listen(done) opens it once and calls done(text, why, everythingItMightHaveBeen) when the
+// child stops talking; text is '' if nothing was heard. stopListening() closes it without calling done.
+let micBlocked = false, rec = null;
+export const canListen = () => typeof window !== 'undefined' && !micBlocked && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+export const listening = () => !!rec;
+export function stopListening() { const r = rec; rec = null; if (r) { r.dead = true; try { r.abort(); } catch (e) { /* already closed */ } } }
+export function listen(done) {
+  stopListening();
+  if (!canListen()) { done('', 'none', []); return; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const r = rec = new SR(); r.lang = 'es-MX'; r.interimResults = false; r.maxAlternatives = 3; let alts = [], why = 'silence';
+  r.onresult = (e) => { alts = [...e.results[0]].map((x) => x.transcript).filter(Boolean); };
+  r.onerror = (e) => { why = e.error || 'error'; if (/not-allowed|service-not-allowed|audio-capture|network|language-not-supported/.test(why)) micBlocked = true; };
+  r.onend = () => { if (r.dead) return; r.dead = true; if (rec === r) rec = null; done(alts[0] || '', alts.length ? 'heard' : why, alts); };
+  try { r.start(); } catch (e) { rec = null; r.dead = true; done('', 'error', []); }
+}
 
 // ------------------------------------------------------------------ Palabra mágica --
 // Before a mission: its new words with a picture (and English, the first two times), each said aloud;
@@ -106,7 +146,7 @@ export function choicesFor(w, n, rnd = Math.random) { const others = shuffle(ALL
 
 export class Palabra {
   constructor(game) {
-    this.g = game; this.open = false;
+    this.g = game; this.open = false; this.tok = 0;
     const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
     const el = this.el = document.createElement('div'); el.id = 'palabra'; el.hidden = true;
     el.innerHTML = `<div class="card" role="dialog" aria-label="Palabra mágica">
@@ -114,7 +154,7 @@ export class Palabra {
       <div id="pm-pic" aria-hidden="true"></div><div id="pm-es" lang="es"></div><div id="pm-en"></div>
       <div id="pm-grid"></div>
       <div class="row">
-        <button class="btn go" id="pm-said" type="button">🗣 I said it!</button>
+        <button class="btn go" id="pm-said" type="button"></button>
         <button class="btn small" id="pm-again" type="button">🔊 Again</button>
         <button class="btn small" id="pm-eng" type="button">❓ English?</button>
         <button class="btn small" id="pm-skip" type="button">Skip</button>
@@ -123,7 +163,7 @@ export class Palabra {
     document.body.appendChild(el);
     const $ = (id) => document.getElementById(id); this.$ = $;
     $('pm-said').onclick = () => this.next();
-    $('pm-again').onclick = () => this.cur && say(this.cur.spoken, true);
+    $('pm-again').onclick = () => this.present(true);
     $('pm-eng').onclick = () => { if (this.cur) $('pm-en').textContent = this.cur.w.en; };
     $('pm-skip').onclick = () => this.close(false);
     const eat = (e) => { if (this.open) e.stopImmediatePropagation(); };
@@ -145,9 +185,10 @@ export class Palabra {
 
   next() {
     const $ = this.$; if (!this.open) return;
+    stopListening();
     const s = this.cur = this.steps[++this.i];
     if (!s) return this.close(true);
-    $('pm-en').textContent = ''; $('pm-grid').innerHTML = '';
+    $('pm-en').textContent = ''; $('pm-grid').innerHTML = ''; $('pm-said').textContent = '🗣 I said it!';
     $('pm-foot').textContent = `Palabras: ${this.t.met()} met · ⭐ ${this.t.stars()} learned`;
     if (s.kind === 'learn') {
       // a new word: the picture carries the meaning; English is there only the first two times
@@ -167,18 +208,43 @@ export class Palabra {
       }
       this.el.dataset.step = 'ask:' + s.w.es;
     }
-    say(s.spoken, false);
+    this.present(false);
+  }
+
+  // Say it out loud at once. For a new word, the microphone then opens by itself and waits for the child
+  // to say it: no button. "I said it!" stays for when the microphone is off or cannot make them out.
+  async present(slow) {
+    const s = this.cur; if (!s || !this.open) return; const tok = ++this.tok; stopListening();
+    await speak(s.spoken, { slow });
+    if (tok !== this.tok || !this.open) return;
+    if (s.kind === 'learn') this.hear(tok, 0);
+  }
+
+  hear(tok, tries) {
+    const $ = this.$, s = this.cur; if (!canListen() || !s) return;
+    $('pm-said').textContent = '👂 Say it!'; this.el.dataset.mic = 'on';
+    listen((text, why, alts) => {
+      this.el.dataset.mic = 'off';
+      if (tok !== this.tok || !this.open) return;
+      const said = [text].concat(alts || []).some((t) => (' ' + plain(t) + ' ').includes(' ' + plain(s.w.es) + ' '));
+      const go = (label) => { $('pm-said').textContent = label; const t2 = ++this.tok; setTimeout(() => { if (t2 === this.tok) this.next(); }, 600); };
+      if (said) return go('✅ ¡Muy bien!');
+      tries++;
+      if (text && tries >= 2) return go('👍 ¡Bien!');   // they have had two goes out loud: a microphone that cannot make out a child must not hold them up
+      if (!canListen() || tries >= 3) { $('pm-said').textContent = '🗣 I said it!'; return; }   // quiet room, or no microphone: the button is there
+      speak(s.spoken, { slow: true }).then(() => { if (tok === this.tok && this.open) this.hear(tok, tries); });
+    });
   }
 
   answer(btn, right) {
     const s = this.cur; if (!s || s.answered) return;
-    if (right) { s.answered = true; btn.classList.add('right'); if (!s.missed) this.right++; this.t.mark(s.w.es, !s.missed); this.g.sound?.coin?.(); setTimeout(() => this.next(), 700); }
-    else { s.missed = true; btn.classList.add('wrong'); btn.disabled = true; say(s.spoken, true); }   // no telling off: hear it again, slower, and try another picture
+    if (right) { s.answered = true; btn.classList.add('right'); if (!s.missed) this.right++; this.t.mark(s.w.es, !s.missed); const t2 = ++this.tok; setTimeout(() => { if (t2 === this.tok) this.next(); }, 700); }
+    else { s.missed = true; btn.classList.add('wrong'); btn.disabled = true; this.present(true); }   // no telling off: hear it again, slower, and try another picture
   }
 
   close(finished) {
-    if (!this.open) return; this.open = false; this.el.hidden = true; this.cur = null; this.g.paused = !!this.wasPaused;
-    try { speechSynthesis?.cancel(); } catch (e) { /* not speaking */ }
+    if (!this.open) return; this.open = false; this.tok++; stopListening(); hush();
+    this.el.hidden = true; this.cur = null; this.g.paused = !!this.wasPaused;
     if (finished && this.asked && this.right === this.asked) { this.g.addMoney?.(50); this.g.save?.(); this.g.ui?.toast?.('¡Palabra mágica! +$50', 3); }
     document.getElementById('view')?.focus();
   }
