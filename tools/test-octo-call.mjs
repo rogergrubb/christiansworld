@@ -89,7 +89,7 @@ function runSay(req) {
   });
 }
 const tok = { 'x-vercel-oidc-token': 'tok-abc' };
-const getSay = (t, headers = {}) => runSay({ url: '/api/say?l=es&v=1&t=' + encodeURIComponent(t), headers });
+const getSay = (t, headers = {}) => runSay({ url: '/api/say?l=es&v=2&t=' + encodeURIComponent(t), headers });
 const postSay = (body, headers = {}) => runSay({ method: 'POST', body, headers: { origin: 'https://christiansworld.app', ...headers } });
 const models = () => voice.calls.map((c) => c.headers['ai-model-id']).join();
 r = await getSay('hola'); check(r.json.fallback === true && voice.calls.length === 0, "with no voice set up the game is told to use the browser's voice, and nothing is called");

@@ -107,7 +107,7 @@ export const spanishVoice = () => voice;
 // server has no voice set up, is slow, or the sound cannot start. English stays on the browser's voice.
 //   - words and fixed phrases from the game's own list: GET, so the CDN and the browser keep them;
 //   - Octoclank's live lines: POST (they can echo what a child said, which never goes in an address).
-const SAY_V = '1';            // change to make every browser fetch fresh sounds (after a change of voice)
+const SAY_V = '2';            // change to make every browser fetch fresh sounds (after a change of voice)
 const clips = new Map();      // text -> Promise<object URL | null>
 let sayOff = 0, audioEl = null, stopClip = null, speakGen = 0;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
