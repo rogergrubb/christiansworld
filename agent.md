@@ -41,8 +41,10 @@ al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Not
   0.72 speed, same pitch. Voice order: ELEVENLABS_API_KEY (+ ELEVENLABS_VOICE_ID, else the account's voices are
   searched for a Mexican/Latin American one) -> Vercel AI Gateway with the deployment's token, models in
   SAY_GATEWAY_MODELS (default ElevenLabs Flash v2.5, Gemini TTS, Fish free).
-  LIVE NOW: gateway ElevenLabs Flash v2.5, the gateway's example voice (hpp4J3VqNfWAUOO0d1Us), no key, free tier,
-  0.3-0.6 s. Gemini TTS is refused on the free tier. Self-test: /api/say?selftest=1 ; hear one: &play=1.
+  LIVE NOW (13 Dec): Roger added ELEVENLABS_API_KEY; ElevenLabs direct, eleven_flash_v2_5, 0.9 s. No
+  ELEVENLABS_VOICE_ID is set, so the account was searched and it picked "Ivanna - Sultry, Fun and Captivating"
+  (accent not known; a "sultry" voice is a poor fit for children, Roger told). SAY_V is 2. Before the key: the
+  gateway's ElevenLabs Flash v2.5 with its example voice, which still answers as the second in line. Gemini TTS is refused on the free tier. Self-test: /api/say?selftest=1 ; hear one: &play=1.
   KNOWN LIMIT: that voice is English-native, so the Spanish is correct but can carry an accent. The real fix is
   a native Mexican voice: Roger adds ELEVENLABS_API_KEY (and ideally ELEVENLABS_VOICE_ID) in Vercel -> Settings
   -> Environment Variables; Claude does not copy keys. Nobody has LISTENED to it yet: Claude cannot hear.
