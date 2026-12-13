@@ -12,7 +12,7 @@
 // mission's word list and a few "likes" (kept in this browser) go to /api/octo-call. No name, no audio.
 // If the server or the AI is not there, the call still happens from a script built out of the same words.
 
-import { BANK, plain, wordsOf, Tracker, Palabra, PLAYERS, player, setPlayer, speak, hush, listen, stopListening, canListen, listening, englishAlways } from './spanish.js';
+import { BANK, plain, wordsOf, Tracker, Palabra, AlVuelo, PLAYERS, player, setPlayer, speak, hush, listen, stopListening, canListen, listening, englishAlways } from './spanish.js';
 export { plain };
 
 const Q = new URLSearchParams(location.search);
@@ -247,8 +247,10 @@ function askPlayer(game, then) {
   document.body.appendChild(el);
 }
 
-// Switch it on: who is playing, a phone button, a picture check as each mission starts, and Octoclank
-// rings a few seconds after a mission is finished.
+// Switch it on: who is playing and a phone button. A mission's new words arrive on a chip WHILE it is played
+// (nothing stops); when it is won there is a short bonus round of picture questions, and then Octoclank rings.
+// ?cards=1 is the first way it was built: the words on cards before the mission starts, no bonus round.
+const CARDS = typeof location !== 'undefined' && new URLSearchParams(location.search).get('cards') === '1';
 function start(game) {
   const call = new OctoCall(game); window.__octoCall = call; const palabra = new Palabra(game); window.__palabra = palabra;
   const top = document.getElementById('topbtns');
@@ -259,16 +261,27 @@ function start(game) {
   b.onclick = () => { if (!palabra.open) call.ring(); }; top?.prepend(b); top?.prepend(who);
   const p0 = player(); if (p0) use(p0); else { who.textContent = '👤'; const wait = setInterval(() => { if (game.mode === 'play' && !game.ui?.dialogOpen) { clearInterval(wait); if (!player()) askPlayer(game, use); } }, 500); }
 
-  let seen = (game.state?.done || []).length, lastActive = null;
+  const vuelo = new AlVuelo(game); window.__vuelo = vuelo;
+  let seen = (game.state?.done || []).length, lastActive = null, bonusAt = 0, callAt = 0;
   setInterval(() => {
-    if (game.mode !== 'play' || !call.tracker || call.open || palabra.open || document.getElementById('whoplays')) return;
-    // a mission has just started: its new words, then two words to recall
-    const act = game.missions?.active, id = act && !act.shift ? act.id : null;
-    if (id !== lastActive && !game.ui?.dialogOpen && !game.paused) { lastActive = id; if (id && BANK[id]) palabra.start(id, call.tracker, call.who); return; }
-    if (!id) lastActive = null;
+    const now = Date.now();
+    if (game.mode !== 'play' || !call.tracker || call.open || palabra.open || document.getElementById('whoplays')) { vuelo.hold(); return; }
+    const act = game.missions?.active, id = act && !act.shift ? act.id : null, busy = !!(game.paused || game.ui?.dialogOpen);
+    // a mission has just started: straight in. Its new words come to the child as they play
+    if (id !== lastActive && !busy) { lastActive = id; bonusAt = callAt = 0; if (id && BANK[id]) { if (CARDS) palabra.start(id, call.tracker, call.who); else vuelo.begin(id, call.tracker, call.who, now); } return; }
+    if (!id) { lastActive = null; vuelo.stop(); } else vuelo.tick(now, busy);
     const n = (game.state?.done || []).length;
     if (n < seen) seen = n;
-    if (n > seen && !game.paused && !act && !game.ui?.dialogOpen) { seen = n; setTimeout(() => { if (game.mode === 'play' && !game.missions?.active && !game.ui?.dialogOpen && !palabra.open) call.ring(); }, 5000); }
+    if (n > seen && !act && !busy) {
+      seen = n;
+      if (CARDS) setTimeout(() => { if (game.mode === 'play' && !game.missions?.active && !game.ui?.dialogOpen && !palabra.open) call.ring(); }, 5000);
+      else bonusAt = now + 2500;
+    }
+    if (act) { bonusAt = callAt = 0; return; }      // off on the next mission already: leave them to it
+    // a mission has just been won: the bonus round, and when that is put away, Octoclank rings
+    if (bonusAt && now >= bonusAt && !busy) { bonusAt = 0; callAt = palabra.start(null, call.tracker, call.who, { bonus: true }) ? -1 : now + 2500; return; }
+    if (callAt === -1) callAt = now + 3500;         // only reached once the bonus round has closed
+    if (callAt > 0 && now >= callAt && !busy) { callAt = 0; call.ring(); }
   }, 700);
 }
 

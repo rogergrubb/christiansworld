@@ -257,10 +257,12 @@ export class Palabra {
   }
 
   // Build the run for a mission that is starting. Returns false if there is nothing to ask.
-  start(mission, tracker, who) {
+  // { bonus: true } is the round at the END of a mission: questions only, no new words (those now arrive on
+  // the move, see AlVuelo below).
+  start(mission, tracker, who, { bonus = false } = {}) {
     if (this.open) return false;
-    const fresh = wordsOf(mission).filter((w) => tracker.needsEnglish(w.es));
-    const done = (this.g.state?.done || []).concat(mission);
+    const fresh = bonus ? [] : wordsOf(mission).filter((w) => tracker.needsEnglish(w.es));
+    const done = bonus ? (this.g.state?.done || []) : (this.g.state?.done || []).concat(mission); this.bonus = bonus;
     const ask = tracker.due(done, 2).filter((w) => !fresh.some((f) => f.es === w.es));
     this.steps = fresh.map((w) => ({ kind: 'learn', w })).concat(ask.map((w) => ({ kind: 'ask', w })));
     if (!this.steps.length) return false;
@@ -286,7 +288,7 @@ export class Palabra {
       this.el.dataset.step = 'learn:' + s.w.es;
     } else {
       // recall: Spanish only, spoken and written, answered by tapping a picture
-      s.spoken = askLine(s.w); $('pm-title').textContent = 'Escucha y toca';
+      s.spoken = askLine(s.w); $('pm-title').textContent = this.bonus ? '⭐ ¡Bonus! Escucha y toca' : 'Escucha y toca';
       $('pm-pic').hidden = true; $('pm-es').textContent = s.spoken; $('pm-said').hidden = true; $('pm-eng').hidden = false;
       s.coach = this.t.asked() < 6; this.t.countAsk(); this.how(s);   // what to do, in English: said aloud for a player's first six questions, always written
       const grid = $('pm-grid'); grid.hidden = false; grid.className = this.who.choices === 3 ? 'three' : '';
@@ -341,5 +343,94 @@ export class Palabra {
     this.el.hidden = true; this.cur = null; this.g.paused = !!this.wasPaused;
     if (finished && this.asked && this.right === this.asked) { this.g.addMoney?.(50); this.g.save?.(); this.g.ui?.toast?.('¡Palabra mágica! +$50', 3); }
     document.getElementById('view')?.focus();
+  }
+}
+
+// --------------------------------------------------------------------- words on the move --
+// Roger, 13 Dec, after playing it with the real voice: "It starts off a little slow immediately. I don't know
+// if there's a way to make it fun from the first moment and carry through to the end of the game."
+// The slow start was this file: a mission began with three cards that stopped the game before the child had
+// moved. Now nothing stops. A mission's new words arrive ONE AT A TIME while the child is already playing, on
+// a small chip at the top: picture, the word, the good voice (then English, the first two meetings), and the
+// microphone opens. Say it back (or say it and tap the chip) and it pays on the spot, more for each one in a
+// row. Miss one and nothing bad happens; the run of fire just starts again. The questions that used to open
+// the NEXT mission are now a bonus round at the END of this one, when the child has just won and is waiting
+// anyway. ?cards=1 brings the old cards-first way back.
+const CHIP_CSS = `
+#palabra-chip{position:fixed;left:50%;top:max(108px,16vh);transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:12px;max-width:94vw;padding:8px 18px 8px 12px;background:linear-gradient(170deg,#4a2d7a,#1a1038);color:#fff;border:3px solid #fff;border-radius:999px;box-shadow:0 6px 22px rgba(0,0,0,.5);font-family:var(--body);text-align:left;cursor:pointer;animation:chip-in .4s cubic-bezier(.2,1.5,.4,1)}
+#palabra-chip[hidden]{display:none}
+#pc-pic{font-size:46px;line-height:1}
+#pc-es{display:block;font-size:26px;font-weight:700;line-height:1.1}
+#pc-en{display:block;font-size:14px;color:#d9ccff;min-height:1em}
+#pc-tag{font-size:14px;color:#ffe9a8;white-space:nowrap}
+#palabra-chip.win{background:linear-gradient(170deg,#1f8a3a,#0c3d1a)}
+#palabra-chip.win #pc-pic{animation:chip-pop .5s}
+@keyframes chip-in{from{transform:translate(-50%,-180%)}to{transform:translate(-50%,0)}}
+@keyframes chip-pop{50%{transform:scale(1.5) rotate(12deg)}}
+@media (prefers-reduced-motion:reduce){#palabra-chip,#palabra-chip.win #pc-pic{animation:none}}
+@media (max-height:520px){#palabra-chip{top:92px;padding:4px 14px 4px 8px}#pc-pic{font-size:32px}#pc-es{font-size:20px}}
+`;
+export const VUELO = { first: 2500, gap: 9000, linger: 3000, pay: 10, cap: 5 };
+export class AlVuelo {
+  constructor(game) {
+    this.g = game; this.queue = []; this.streak = 0; this.tok = 0; this.showing = null; this.won = false; this.at = 0; this.cfg = { ...VUELO };
+    const style = document.createElement('style'); style.textContent = CHIP_CSS; document.head.appendChild(style);
+    const el = this.el = document.createElement('button'); el.id = 'palabra-chip'; el.type = 'button'; el.hidden = true; el.tabIndex = -1;
+    el.innerHTML = '<span id="pc-pic" aria-hidden="true"></span><span><span id="pc-es" lang="es"></span><span id="pc-en"></span></span><span id="pc-tag"></span>';
+    document.body.appendChild(el);
+    el.onclick = () => { if (this.showing && !this.won) this.win(this.tok); document.getElementById('view')?.focus(); };   // said it and tapped: taken on trust, like "I said it!"
+  }
+  $(id) { return document.getElementById(id); }
+  duck(on) { const s = this.g.sound; try { if (s && s.master) s.master.gain.value = s.on ? s.volume * (on ? 0.25 : 1) : 0; } catch (e) { /* no sound yet */ } }   // the engine and the radio drop back while a word is said and heard
+
+  // A mission has started. Its new words are lined up; the first comes a moment after the child is moving.
+  begin(mission, tracker, who, now = Date.now()) {
+    this.stop(); this.t = tracker; this.who = who;
+    this.queue = wordsOf(mission).filter((w) => tracker.needsEnglish(w.es));
+    warm(this.queue.map((w) => w.es)); this.at = now + this.cfg.first;
+  }
+  stop() { this.hold(); this.queue = []; }
+  // Something bigger has opened (the phone, the bonus round): put the chip away at once.
+  hold() { if (!this.showing) return; const w = this.showing; this.tok++; clearTimeout(this.doneT); if (!this.won) this.queue.unshift(w); if (this.el.dataset.mic === 'on') stopListening(); hush(); this.hide(); }
+  hide() { this.el.hidden = true; this.el.dataset.mic = 'off'; this.showing = null; this.won = false; this.duck(false); }
+  tick(now, blocked) {
+    if (this.showing || !this.queue.length) return;
+    if (blocked) { this.at = Math.max(this.at, now + 1500); return; }
+    if (now >= this.at) this.show(this.queue.shift());
+  }
+
+  async show(w) {
+    const tok = ++this.tok, $ = this.$; this.showing = w; this.won = false;
+    const eng = this.t.needsEnglish(w.es) || englishAlways(); this.t.meet(w.es);
+    $('pc-pic').textContent = w.pic; $('pc-es').textContent = w.es; $('pc-en').textContent = eng ? w.en : ''; $('pc-tag').textContent = '🔊';
+    this.el.className = ''; this.el.dataset.word = w.es; this.el.hidden = false; this.duck(true);
+    await speak(w.es, { fixed: true }); if (tok !== this.tok) return;
+    if (eng) { await speak(w.en, { en: true }); if (tok !== this.tok) return; }
+    if (this.won) return;
+    if (!canListen()) { $('pc-tag').textContent = '🗣 Say it, then tap!'; return this.done(tok, this.cfg.linger + 2500); }
+    $('pc-tag').textContent = '🎤 ¡Dilo! Say it!'; this.el.dataset.mic = 'on';
+    const guard = setTimeout(() => { if (tok === this.tok && !this.won && this.el.dataset.mic === 'on') { stopListening(); this.miss(tok); } }, 9000);
+    listen((text, why, alts) => {
+      clearTimeout(guard); if (tok !== this.tok || this.won) return; this.el.dataset.mic = 'off';
+      const said = [text].concat(alts || []).some((x) => (' ' + plain(x) + ' ').includes(' ' + plain(w.es) + ' '));
+      if (said) this.win(tok); else this.miss(tok);
+    });
+  }
+  // Not heard: no telling off. The chip waits a moment in case they did say it (a tap still counts).
+  miss(tok) { if (tok !== this.tok || this.won) return; this.el.dataset.mic = 'off'; this.$('pc-tag').textContent = '👆 Tap if you said it!'; this.done(tok, this.cfg.linger); }
+  win(tok) {
+    if (tok !== this.tok || this.won || !this.showing) return; this.won = true;
+    if (this.el.dataset.mic === 'on') stopListening(); this.el.dataset.mic = 'off';
+    this.streak++; const pay = this.cfg.pay * Math.min(this.streak, this.cfg.cap);
+    this.g.addMoney?.(pay); try { this.streak > 2 ? this.g.sound?.star?.() : this.g.sound?.coin?.(); } catch (e) { /* no sound */ }
+    this.el.classList.add('win'); this.$('pc-tag').textContent = `¡Muy bien! +$${pay}${this.streak > 1 ? ' 🔥' + this.streak : ''}`;
+    this.done(tok, 1500);
+  }
+  done(tok, ms) {
+    clearTimeout(this.doneT);   // one ending per chip: a tap during the wait after a miss must not be undone by that wait running out
+    this.doneT = setTimeout(() => {
+      if (tok !== this.tok) return; if (!this.won) this.streak = 0;
+      this.hide(); this.at = Date.now() + this.cfg.gap; if (!this.queue.length) this.g.save?.();
+    }, ms);
   }
 }

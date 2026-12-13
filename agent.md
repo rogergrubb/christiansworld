@@ -49,9 +49,19 @@ al. 2020; Welsh Government 2018 review) plus Duolingo's "Video Call" design. Not
   a native Mexican voice: Roger adds ELEVENLABS_API_KEY (and ideally ELEVENLABS_VOICE_ID) in Vercel -> Settings
   -> Environment Variables; Claude does not copy keys. Nobody has LISTENED to it yet: Claude cannot hear.
   Changing the voice: bump SAY_V in spanish.js so browsers refetch. Cost ceiling is soft (per warm server).
+- WORDS ON THE MOVE (Roger, 13 Dec: "It starts off a little slow immediately... make it fun from the first
+  moment and carry through to the end"). Cause: a mission opened with three cards that stopped the game before
+  the child had moved. Now (`AlVuelo` in spanish.js, wired in call.js `start()`): a mission starts at once; its
+  new words arrive one at a time on a chip (#palabra-chip) while the child plays: picture, word, voice, English
+  the first two meetings, then the microphone. Said back = +$10, +$20... up to +$50 for a run (🔥); a miss costs
+  nothing and ends the run; a tap on the chip counts as "I said it" (no microphone, or not heard). Game sound
+  ducks while a word is up. When the mission is WON: a bonus round (Palabra `{bonus:true}`: two picture
+  questions, +$50 for both), and 3.5 s after it closes Octoclank rings. `?es=1&cards=1` is the old cards-first
+  way; the older checks run under it. NOT KNOWN: whether the children find it fun; whether the microphone hears
+  a child over game sound from the speaker; whether a chip every ~10 s is too much while driving.
 - Two players (`PLAYERS` in spanish.js): "Christian" and "Player 2" (the younger: three pictures, shorter
   sentences). The sister's name is deliberately not in this public repo.
-- Checks: `node tools/test-octo-call.mjs` (113; the voices, the speech models and the microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
+- Checks: `node tools/test-octo-call.mjs` (124; the voices, the speech models and the microphone are stand-ins). NOT YET KNOWN: how well Chrome hears a 9-year-old, how the
   Spanish voice sounds on their devices, whether either child likes it. Next: Spanish inside mission text
   ("listen and do" while driving), then picture stories.
 

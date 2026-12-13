@@ -218,7 +218,7 @@ check(await page.evaluate(() => !document.getElementById('btn-call') && !documen
 await page.close();
 
 // the scripted call (no AI)
-apiMode = 'script'; page = await open('?call=1', undefined, 'p1');
+apiMode = 'script'; page = await open('?call=1&cards=1', undefined, 'p1');
 await page.waitForSelector('#btn-call', { state: 'attached' });
 const settle = async () => { for (let k = 0; k < 80; k++) { const st = await page.evaluate(() => ({ pal: !document.getElementById('palabra').hidden, dlg: window.__cw.ui.dialogOpen })); if (st.pal) return true; if (st.dlg) await page.click('#dlg-yes').catch(() => {}); else await page.keyboard.press('Enter').catch(() => {}); await page.waitForTimeout(400); } return false; };
 check(await settle(), 'as the first mission starts, the Palabra check appears');
@@ -279,7 +279,7 @@ await page.close();
 // the AI call, with the stand-in AI, on a phone held sideways
 apiMode = 'ai'; calls = []; let n = 0;
 reply = (body) => { n++; return line({ es: n === 1 ? '¡Hola! ¿Te gusta la pizza?' : n === 2 ? '¡Qué rico! ¿De qué color es tu carro?' : '¡Adiós, amigo!', en: 'x', hint_es: 'Rojo', hint_en: 'Red', praise: n > 1, done: n >= 3, fact: n === 2 ? 'likes pizza' : '' }); };
-page = await open('?es=1', { width: 740, height: 360 }, 'p2');
+page = await open('?es=1&cards=1', { width: 740, height: 360 }, 'p2');
 for (let k = 0; k < 60 && await page.evaluate(() => document.getElementById('palabra').hidden); k++) { if (await page.evaluate(() => window.__cw.ui.dialogOpen)) await page.click('#dlg-yes').catch(() => {}); await page.waitForTimeout(400); }
 await page.click('#pm-skip').catch(() => {});
 await page.evaluate(() => { const t = window.__octoCall.tracker; t.meet('hola'); t.meet('hola'); t.meet('casa'); t.meet('casa'); t.meet('carro'); t.meet('carro'); window.__cw.state.done = ['welcome']; window.__palabra.start('welcome', t, window.__octoCall.who); });
@@ -303,7 +303,7 @@ check(await page.evaluate(() => document.getElementById('octocall').dataset.via 
 await page.close();
 // ---- hands-free: he speaks at once, the microphone opens by itself, no buttons ----
 apiMode = 'script';
-page = await open('?es=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
+page = await open('?es=1&cards=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
 await settle();
 await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra').hidden, null, { timeout: 60000 });
 let heard = await page.evaluate(() => ({ spoken: window.__spoken, mic: window.__mic }));
@@ -364,7 +364,7 @@ await page.click('#oc-hang'); await page.close();
 // ---- the good voice: Spanish comes from the server's speech model, English from the browser ----
 sayMode = 'on'; sayHits = []; ST.reset(); apiMode = 'script';
 voice.reply = (u, o) => ({ json: { audio: Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(80, 1), Buffer.from(JSON.parse(o.body).text)]).toString('base64') } });
-page = await open('?es=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
+page = await open('?es=1&cards=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'la casa', 'el carro'] });
 await settle();
 await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra').hidden, null, { timeout: 60000 });
 const sounds = () => page.evaluate(() => ({ played: window.__played, spoken: window.__spoken.map((u) => u.lang.slice(0, 2) + ':' + u.text), mic: window.__mic }));
@@ -392,6 +392,54 @@ await page.evaluate(() => { window.__audio.blocked = true; window.__spoken.lengt
 await page.waitForFunction(() => window.__spoken.some((u) => u.text === 'autobús' && /^es/.test(u.lang)), null, { timeout: 8000 });
 check(true, "if the device will not start the sound, the browser's voice says it");
 await page.click('#pm-skip'); await page.close(); sayMode = 'off';
+
+// ---- words on the move: a mission starts at once, its words come while it is played ----
+sayMode = 'off'; apiMode = 'script'; ST.reset();   // the server would otherwise still hold the sounds it made a moment ago
+page = await open('?es=1', undefined, 'p1', { mode: 'ok', queue: ['hola', 'no sé', 'el carro'] });
+for (let k = 0; k < 80; k++) { const st = await page.evaluate(() => ({ act: !!window.__cw.missions.active, dlg: window.__cw.ui.dialogOpen })); if (st.act && !st.dlg) break; if (st.dlg) await page.click('#dlg-yes').catch(() => {}); else await page.keyboard.press('Enter').catch(() => {}); await page.waitForTimeout(400); }
+await page.evaluate(() => { window.__vuelo.cfg.gap = 1200; window.__vuelo.cfg.linger = 900; });
+const cash0 = await page.evaluate(() => window.__cw.state.money);
+await page.waitForFunction(() => !document.getElementById('palabra-chip').hidden, null, { timeout: 15000 });
+let chip = await page.evaluate(() => ({ word: document.getElementById('palabra-chip').dataset.word, es: document.getElementById('pc-es').textContent, en: document.getElementById('pc-en').textContent, pic: document.getElementById('pc-pic').textContent, paused: window.__cw.paused, card: !document.getElementById('palabra').hidden, mission: !!window.__cw.missions.active }));
+check(chip.word === 'hola' && chip.es === 'hola' && chip.en === 'hello' && chip.pic === '👋' && chip.paused === false && !chip.card && chip.mission, 'a mission starts at once: its first new word arrives on a chip while the game carries on, nothing stops');
+await page.screenshot({ path: '/tmp/vuelo-1-chip.png' });
+const box = await page.evaluate(() => { const r = document.getElementById('palabra-chip').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom < innerHeight / 2; });
+check(box, 'the chip sits in the top half of the screen, inside it');
+await page.waitForFunction(() => window.__octoCall.tracker.met() === 3 && document.getElementById('palabra-chip').hidden && !window.__vuelo.showing, null, { timeout: 40000 });
+gv = await page.evaluate(() => ({ spoken: window.__spoken.map((u) => u.lang.slice(0, 2) + ':' + u.text), mic: window.__mic, money: window.__cw.state.money, paused: window.__cw.paused, streak: window.__vuelo.streak }));
+check(gv.spoken.join(' ') === 'es:hola en:hello es:casa en:house es:carro en:car' && gv.mic.starts === 3 && gv.mic.overlap === 0 && gv.paused === false, 'each word is said in Spanish then English, one at a time, and the microphone opens after each, never over the voice: ' + gv.spoken.join(' '));
+check(gv.money === cash0 + 20 && gv.streak === 1, `a word said back pays $10 on the spot; one the microphone did not hear costs nothing and only ends the run (${gv.money - cash0}, run ${gv.streak})`);
+// three in a row: the run of fire pays more each time
+await page.evaluate(() => { window.__mic.queue = ['pizza', 'rojo', 'rápido']; window.__vuelo.streak = 1; window.__vuelo.cfg.first = 300; window.__vuelo.begin('pizza', window.__octoCall.tracker, window.__octoCall.who); });
+const cash1 = await page.evaluate(() => window.__cw.state.money);
+await page.waitForFunction(() => document.getElementById('palabra-chip').classList.contains('win') && window.__vuelo.streak === 4, null, { timeout: 30000 });
+check(await page.evaluate((m) => window.__cw.state.money === m + 20 + 30 + 40 && /🔥4/.test(document.getElementById('pc-tag').textContent), cash1), 'words said in a row pay more each time and the chip shows the run: +$20, +$30, +$40');
+await page.screenshot({ path: '/tmp/vuelo-2-win.png' });
+await page.waitForFunction(() => !window.__vuelo.showing);
+// no microphone: say it and tap the chip
+await page.evaluate(() => { window.__mic.mode = 'blocked'; window.__vuelo.cfg.linger = 5000; window.__vuelo.begin('taxi', window.__octoCall.tracker, window.__octoCall.who); });
+await page.waitForFunction(() => /Tap if you said it/.test(document.getElementById('pc-tag').textContent), null, { timeout: 15000 });
+const cash2 = await page.evaluate(() => window.__cw.state.money); await page.click('#palabra-chip');
+check(await page.evaluate((m) => window.__cw.state.money > m && document.getElementById('palabra-chip').classList.contains('win'), cash2), 'with no microphone, saying it and tapping the chip counts');
+await page.waitForFunction(() => !document.getElementById('palabra-chip').hidden && /then tap/.test(document.getElementById('pc-tag').textContent), null, { timeout: 15000 });
+check(await page.evaluate(() => window.__vuelo.streak) >= 1, 'once the microphone is known to be refused, the chip asks for a tap straight away, and the run earned by the tap is kept');
+// the phone is bigger than a chip
+const up = await page.evaluate(() => { const w = window.__vuelo.showing.es; window.__octoCall.ring(); return w; }); await page.waitForTimeout(1600);
+const held = await page.evaluate(() => ({ hidden: document.getElementById('palabra-chip').hidden, showing: !!window.__vuelo.showing, queue: window.__vuelo.queue.map((w) => w.es), act: window.__cw.missions.active && window.__cw.missions.active.id, call: window.__octoCall.open }));
+check(held.hidden && !held.showing && held.queue[0] === up, 'if the phone rings while a word is up, the chip is put away and the word waits its turn: ' + JSON.stringify(held));
+await page.click('#oc-later');
+// the mission is won: a bonus round of questions, then Octoclank rings
+await page.evaluate(() => { window.__vuelo.stop(); const g = window.__cw; window.__mic.queue = []; g.missions.active = null; g.state.done = (g.state.done || []).concat('welcome'); });
+await page.waitForFunction(() => !document.getElementById('palabra').hidden, null, { timeout: 12000 });
+let bonus = await page.evaluate(() => ({ title: document.getElementById('pm-title').textContent, step: document.getElementById('palabra').dataset.step, chip: document.getElementById('palabra-chip').hidden, said: document.getElementById('pm-said').hidden }));
+check(/Bonus/.test(bonus.title) && bonus.step.startsWith('ask:') && ['hola', 'casa', 'carro'].includes(bonus.step.slice(4)) && bonus.chip && bonus.said, 'when the mission is won there is a bonus round: picture questions on the words just met, no new-word cards: ' + bonus.step);
+await page.screenshot({ path: '/tmp/vuelo-3-bonus.png' });
+const cash3 = await page.evaluate(() => window.__cw.state.money);
+for (let k = 0; k < 2; k++) { const w = (await page.evaluate(() => document.getElementById('palabra').dataset.step)).slice(4); await page.click(`#pm-grid button[data-es="${w}"]`); await page.waitForFunction((x) => document.getElementById('palabra').hidden || document.getElementById('palabra').dataset.step !== 'ask:' + x, w); }
+check(await page.evaluate((m) => document.getElementById('palabra').hidden && window.__cw.state.money === m + 50, cash3), 'both right pays the $50 bonus');
+await page.waitForFunction(() => !document.getElementById('octocall').hidden && !document.getElementById('oc-ring').hidden, null, { timeout: 12000 });
+check(true, 'and a few seconds after the bonus round is put away, Octoclank rings');
+await page.click('#oc-later'); await page.close();
 
 check(errors.length === 0, 'no errors in the browser: ' + errors.slice(0, 3).join(' | '));
 await browser.close(); server.close();
